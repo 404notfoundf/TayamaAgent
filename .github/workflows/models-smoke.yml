@@ -1,41 +1,19 @@
-name: Models capability check
+name: Copilot capability check
 
 on:
   workflow_dispatch:
 
 permissions:
   contents: read
-  models: read
+  copilot-requests: write
 
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - name: Check GitHub Models inference access
+      - name: Install Copilot CLI
+        run: npm install -g @github/copilot
+      - name: Run Copilot with GITHUB_TOKEN
         env:
-          MODELS_TOKEN: ${{ github.token }}
-        run: |
-          node - <<'NODE'
-          const response = await fetch('https://models.github.ai/inference/chat/completions', {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${process.env.MODELS_TOKEN}`,
-              'Content-Type': 'application/json',
-              Accept: 'application/vnd.github+json',
-            },
-            body: JSON.stringify({
-              model: 'openai/gpt-4.1',
-              messages: [{ role: 'user', content: 'Reply with OK.' }],
-              max_tokens: 8,
-              temperature: 0,
-            }),
-          });
-          const body = await response.text();
-          console.log(`status=${response.status} bytes=${body.length}`);
-          let parsed = {};
-          try { parsed = JSON.parse(body); } catch {}
-          console.log(`model=${parsed.model || ''}`);
-          console.log(`hasChoice=${Boolean(parsed.choices?.[0])}`);
-          console.log(`code=${parsed.error?.code || parsed.message || ''}`);
-          if (!response.ok) process.exit(1);
-          NODE
+          GITHUB_TOKEN: ${{ github.token }}
+        run: copilot -p 'Reply with the single word OK.' -s
