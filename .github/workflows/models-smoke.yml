@@ -1,0 +1,27 @@
+name: Models capability check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  models: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check GitHub Models access
+        env:
+          MODELS_TOKEN: ${{ github.token }}
+        run: |
+          node - <<'NODE'
+          const response = await fetch('https://models.github.ai/catalog/models', {
+            headers: { Authorization: `Bearer ${process.env.MODELS_TOKEN}`, Accept: 'application/vnd.github+json' },
+          });
+          const body = await response.text();
+          console.log(`status=${response.status} bytes=${body.length}`);
+          const models = JSON.parse(body);
+          console.log(`models=${Array.isArray(models) ? models.length : 0}`);
+          if (Array.isArray(models)) console.log(models.slice(0, 30).map((item) => item.id).join('\n'));
+          NODE
