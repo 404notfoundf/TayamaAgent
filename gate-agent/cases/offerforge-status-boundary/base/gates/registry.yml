@@ -1,0 +1,13 @@
+baseline: default_branch
+timeouts:
+  gate_seconds: 120
+  run_seconds: 240
+commands:
+  lint: '"{python}" -m py_compile git_sync.py server.py tests/test_git_sync.py'
+  test: '"{python}" -m unittest tests.test_git_sync.MergeTests -v'
+gates:
+  - {id: scope, modes: [admission], runner: script, required: true}
+  - {id: lint, modes: [admission], runner: script, required: true}
+  - {id: review, modes: [admission], runner: skill, required: true}
+  - {id: unit-test, modes: [admission, release], runner: script, required: true}
+  - {id: human-signoff, modes: [release], runner: human, required: true}

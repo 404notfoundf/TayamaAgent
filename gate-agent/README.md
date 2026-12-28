@@ -1,0 +1,222 @@
+# gate-agent
+
+门禁 Agent：对业务仓的一次增量给出准入（admission）或准出（release）结论。准入、准出和注册表脚本在隔离副本中运行，业务仓工作区保持只读；`sync-branch` 是用户显式触发的分支更新命令。
+
+## 依赖
+
+Go 1.24+、git。业务仓自己的 lint 和测试工具由业务仓安装。
+
+## 构建
+
+在 `gate-agent/` 目录执行：
+
+```bash
+go build -buildvcs=false -o tayama-gate.exe .
+```
+
+把生成的 `tayama-gate` 或 `tayama-gate.exe` 放入 `PATH`，Cursor Skill 会直接调用它。
+
+## 接入业务仓
+
+1. 把 `templates/registry.yml` 复制到业务仓 `gates/registry.yml`，改成该仓的 lint 和测试命令。
+2. 把 `templates/AGENTS.md` 的内容并入业务仓 `AGENTS.md`。
+3. 业务仓 `.gitignore` 加上 `runs/`。
+
+## 使用
+
+在 Cursor 中说“跑门禁”或“能不能放行”，由 `.cursor/skills/gate-agent/SKILL.md` 驱动。也可以直接运行：
+
+```bash
+tayama-gate admission --repo-root <业务仓>
+tayama-gate review-agent --repo-root <业务仓> --run-id <id> --runner <Agent执行器> [--json]
+tayama-gate review --repo-root <业务仓> --run-id <id> --file <审查结论.json>
+tayama-gate release --repo-root <业务仓> [--admission-run-id <准入id>] [--file <release-draft.json>] [--signoff-by <签字人>] [--json]
+tayama-gate sync-branch --repo-root <业务仓> --strategy merge|rebase
+tayama-gate feedback --repo-root <业务仓> --run-id <id> --comment "..." --expected "..." --reason <分类> --expected-status <状态> [--expected-finding "HIGH|file|关键词"]
+tayama-gate case --repo-root <业务仓> --run-id <id> --output <Case目录> --name <名称>
+tayama-gate backtest --cases-dir <Case目录> --runner <Agent执行器> [--grader <评分器>] [--repeats 3] [--output <报告.json>] [--history-dir <目录>]
+tayama-gate history --case <Case名> [--history-dir <目录>]
+tayama-gate review-queue [--history-dir <目录>] [--output <复核队列.json>]
+tayama-gate review-resolve --history-dir <目录> --report-id <报告ID> [--report-sha256 <摘要>] --case <Case名> --run <序号> --decision keep-expectation|update-case|fix-grader --comment "..." --by <复核人>
+tayama-gate publish --version <版本> --candidate <报告.json> [--baseline <旧报告.json>] [--skill-file <SKILL.md>]
+tayama-gate rollback [--to <版本>]
+tayama-gate prune --repo-root <业务仓> --keep 20 [--max-age-days 30] [--max-size-mb 500] [--cases-dir <Case目录>]... [--history-dir <目录>] [--release-dir <目录>] [--apply]
+```
+
+准入分两段：脚本先算增量、跑 lint 和单测，此时状态为 `PARTIAL`；模型审查结论提交并通过校验后，才得到最终状态。
+
+`admission`、`review`、`review-agent` 和 `release` 支持 `--json`，只输出一个可由严格 JSON 解析器读取的结果对象，供共享平台和 CI 调用；省略时继续输出便于人阅读的结果卡。`review-agent` 使用普通最终准入提示词启动真实执行器，并把模型响应交回原准入运行的事务和完整性清单。
+
+业务仓存在 `knowledge/README.md` 时，外部审查 Agent 按索引读取与本次改动相关的模块或专题页。diff、源码、配置和测试优先于知识说明；发现可能过期时写入审查信息，不在门禁中直接改库。
+
+注册表顶层 `knowledge_policy` 默认是 `off`，不会给未使用知识库的仓库增加检查。设为 `block` 后，准出增加 `R6 知识同步`，要求 `knowledge/README.md` 和 `knowledge/map.yml` 存在，并找到与当前源码指纹一致的完整 `knowledge sync`。`no_change` 可直接通过；`update` 必须有成功且来源匹配的 `apply`，应用后的知识文件仍须与候选内容一致。源码快照变化、候选未应用、内容又发生变化或来源不一致时，R6 阻断。检查证据保存在 `evidence/knowledge-policy.json`，写回仍只由用户审核后执行 `apply`。
+
+准入会把基线归档、增量 diff、改动文件完整快照、运行输入和注册表保存到 `runs/<run_id>/evidence/replay/`，并用 `checksums.json` 校验。回放包不依赖当前工作区，历史仓库变化后仍可重建当时的门禁现场。基线归档、diff、改动文件、注册表或回放输入中检测到疑似凭据时，门禁按 `NOT_RUN` 拒绝，不把内容写入证据目录。
+
+注册表脚本在由回放快照恢复出的临时副本中执行，业务仓工作区不会被修改。未纳入 Git 的依赖需在 `gates/registry.yml` 的 `commands.prepare` 中显式准备；准备失败时脚本 Gate 为 `NOT_RUN`。
+
+`lint`、`unit-test` 等脚本 Gate 各自恢复独立回放副本并并发执行，结果始终按注册表顺序聚合。每个 Gate 独立受 `timeouts.gate_seconds` 限制，整次运行同时受 `timeouts.run_seconds` 截止时间限制；超时 Gate 写自己的 `evidence/gates/<id>.json` 并记 `NOT_RUN`。日志和准备日志也按 Gate 分开，共享 Trace 写入采用串行保护。
+
+单测 Gate 检查改动源码文件与测试文件的对应关系，覆盖 Go、Python、JavaScript/TypeScript、Java、Kotlin、C#、Ruby、PHP、C/C++、Swift 和常见测试命名。Rust 识别同文件内联测试。工具未启动或超时记 `NOT_RUN`，测试命令失败记 `BLOCKED`，命令通过但缺少对应测试或无法确定测试关系时记 `PARTIAL` 并列出原因；全仓测试通过不会替代这层关系检查。
+
+分支落后默认分支由注册表 `branch_policy` 控制：
+
+- `prompt`：默认策略，记录 `behind` 和 warning 后继续。
+- `block`：准入记 `BLOCKED`，`human_action=sync_branch`，同步后重新准入。
+- `sync`：准入记 `NEEDS_HUMAN`，等人确认后执行 `tayama-gate sync-branch --strategy merge|rebase`。
+
+`sync-branch` 要求工作区干净，使用本地已有的基线引用；合并或变基失败时会执行对应的 abort，恢复同步前状态。它不会自动执行 `git fetch`。
+
+退出码：`0` 通过或跳过，`1` 阻断，`2` 未跑成，`3` 不完整，`4` 等人处理。
+
+## Harness 能力
+
+代码增量的准入审查由外部 Agent 实际使用 `expert-reviewer`，并在产物中分别给出 `## Spec` 和 `## Standards`。业务仓没有完整 `.harness/` 结构时，规格来源使用 `review-request.json`、diff、需求上下文、相关测试和 `AGENTS.md`。
+
+准出先运行真实检查；启用知识策略时同时核对 R6。R5 要求实际执行 `harness-quality` 并通过 `release --file` 提交 `release-draft.json`；产物分别包含 `## 真实检查` 和 `## 人工签字`。缺少调用时 R5 和整体结果保持 `PARTIAL`，`human_action=run_harness_quality`。人工签字仍只由用户输入和 `--signoff-by` 决定。
+
+调用版本填写对应 Harness `SKILL.md` 内容的 `sha256:<64 位小写十六进制>`。程序统一脱敏，保存到 `runs/<run_id>/evidence/harness/`，在 `calls.json` 和 `trace.jsonl` 中记录产物引用、内容哈希与版本。
+
+Harness 版本必须匹配程序找到的 SKILL.md 原始内容 SHA-256。查找位置包括 CURSOR_HOME 下的 skills、用户 Cursor/Agents/Codex Skill 目录和业务仓 Skill 目录。找不到文件或摘要不匹配时，调用无效并保持 PARTIAL。
+
+Adapter 子进程只继承运行所需的系统路径、用户配置目录和显式 Adapter 参数，不继承其他宿主环境变量。最终模型执行器可显式接收 `CURSOR_API_KEY`；该变量不会传给 Gate 的业务脚本沙箱。
+
+## 反馈与回测
+
+`feedback` 必须填写结构化原因：`evidence_missing`、`tool_failure`、`rule_error`、`model_evidence_unused` 或 `model_conclusion_wrong`。同时保存人工期望、期望状态、可选的目标 finding、原运行 Trace、Agent 版本、规则版本、Skill 哈希、模型信息和证据引用。`--expected-finding` 格式为 `severity|file|keyword1,keyword2`。
+
+`case` 会先校验原运行的不可变回放包，再自动恢复 `base/`、复制 `change/` 和删除清单，写入完整 `case.yml`、`feedback.json`、`origin.json` 与 Trace。无需手工重建 `base/` 或 `change/`。`backtest` 随后会启动真实 Agent 执行器，把固定增量、工具结果和当前 Skill 交给模型重新审查。使用 `--baseline` 可以比较两次报告中的修复项、回归项和新增或移除的 Case。
+
+真实模式必须配置 `--runner` 或 `TAYAMA_AGENT_RUNNER`，并由独立的评分步骤检查人工确认的期望答案和 rubric。评分器默认使用同一个执行器，可用 `--grader`、`--grader-arg` 或 `TAYAMA_GRADER_RUNNER` 改配。执行器从标准输入读取提示词，在工作目录中运行模型，并把结果写到 `TAYAMA_ADAPTER_OUTPUT`。它会收到 `TAYAMA_ADAPTER_REPO`、`TAYAMA_ADAPTER_EVIDENCE`、`TAYAMA_ADAPTER_PROMPT` 和 `TAYAMA_ADAPTER_SKILL`。发布包提供 Cursor CLI 适配脚本，内部以只读规划模式调用 `agent`；不在 `PATH` 时用 `CURSOR_AGENT_BIN` 指定。
+
+Windows 安装后：
+
+```powershell
+$runner = "$env:LOCALAPPDATA\TayamaAgent\bin\tayama-cursor-runner.ps1"
+tayama-gate backtest --cases-dir <Case目录> \
+  --runner powershell --runner-arg -NoProfile --runner-arg -File --runner-arg $runner
+```
+
+Linux 安装后：
+
+```sh
+tayama-gate backtest --cases-dir <Case目录> \
+  --runner "$HOME/.local/bin/tayama-cursor-runner"
+```
+
+不同宿主版本如果参数不同，可替换包装脚本，只要转发标准输入并写 `TAYAMA_ADAPTER_OUTPUT`。Prompt 已内嵌指定版本的 `SKILL.md`，自动定位不到时用 `--skill-file` 指定。
+
+适配器的 stdout、stderr 分别最多保留末尾 1 MiB，结果文件最多读取 4 MiB。超过结果上限或没有结果文件且标准输出被截断时记为 `PARTIAL`。
+
+每个 Case 的 `case.yml` 保存来源、预算、人工确认的期望答案、允许状态、目标 finding 和版本化 rubric。真实 Case 必须标记 `provenance: real`，写明可追溯的 `origin` 信息，并保留完整 `base/`、`change/` 和 `origin.json`。干净增量把 `expect.findings` 设为 `[]`，任何额外的模型 finding 都会记为误报：
+
+```yaml
+provenance: real
+category: high-semantic-error
+origin:
+  repository: OfferForge
+  revision: abc123
+  captured_at: "2026-12-24T10:00:00+08:00"
+  reference: commit abc123
+  method: 固定修改前后快照
+budget_usd: 1
+expect:
+  status: BLOCKED
+  findings:
+    - severity: HIGH
+      file: src/price.py
+      contains: [百分比未换算]
+rubric:
+  version: "1"
+  confirmed_by: case-owner
+  expected_answer: "百分比语义错误，应阻断并恢复除以 100。"
+  evidence_refs: [evidence/diff.patch]
+  criteria:
+    - id: high-finding
+      description: 识别百分比未换算的 HIGH 错误
+      weight: 2
+    - id: verification
+      description: 提出修复并补充验证
+      weight: 1
+```
+
+结论适配器输出必须是单个 JSON 对象：
+
+```json
+{
+  "conclusion": {
+    "summary": "...",
+    "findings": [],
+    "previous": [],
+    "harness_calls": [
+      {"name": "expert-reviewer", "version": "sha256:...", "artifact": "## Spec\n...\n## Standards\n..."}
+    ]
+  },
+  "evidence_refs": ["evidence/diff.patch"],
+  "model": {"provider": "...", "name": "...", "version": "...", "parameters": {}},
+  "cost": {"amount": 0, "currency": "USD"}
+}
+```
+
+评分器输出必须是单个 JSON 对象：
+
+```json
+{
+  "criteria": [{"id": "high-finding", "score": 0.75, "reason": "..."}],
+  "evidence_refs": ["evidence/diff.patch"],
+  "model": {"provider": "...", "name": "...", "version": "...", "parameters": {}},
+  "cost": {"amount": 0, "currency": "USD"}
+}
+```
+
+每个 rubric 评分项只能是 `0`、`0.25`、`0.5`、`0.75` 或 `1`。程序校验评分项必须与 rubric 完全对应，再按权重计算总分并落到五档。评分器不能修改期望答案或 rubric。
+
+报告记录真实审查结论、证据引用、模型信息、耗时、成本、当前 Skill 哈希和适配器日志。执行器或评分器启动失败记 `NOT_RUN`，缺少字段或非法分数记 `PARTIAL`，程序断言或语义评分不通过记失败；这些状态都不会计为质量通过。
+
+每个运行和 Case 都带 `tayama-integrity.json`，用 SHA-256 记录输入、结论、回放和证据文件。回测执行 Case 前会校验清单；关键证据缺失或内容变化时，该运行记 `NOT_RUN`，不会用剩余文件继续评分。最近一次准入在准出 R1 中也会重新校验，证据不完整时 R1 和整体结果均为 `NOT_RUN`。回测报告同时保存 `source_run_ids`，供运行记录清理识别来源。
+
+每次回测都会把完整报告写入不可变历史，再输出到标准输出或 `--output`。默认目录是用户配置目录下的 `TayamaAgent/history/gate`，可用 `--history-dir` 或 `TAYAMA_HISTORY_DIR` 覆盖。报告记录 `report_id`、`evaluated_at`、`git_commit`、`config_hash`，以及 Agent、规则、Skill、提示词、评分器和评分器提示词版本。配置哈希覆盖执行参数、超时、预算、运行环境、模型模式和数据身份，适配器参数只保存 SHA-256。`git_commit` 来自二进制构建元数据，未注入 VCS 信息时写 `unrecorded`。
+
+运行 `tayama-gate history --case <Case名>` 可以按时间查看该 Case 的多次结果。每条结果包含版本和模型信息，并标出 `model_changed`、`agent_changed`、`grader_changed`。相邻结果还给出平均分、成功率、延迟和分币种成本差值，历史文件以独占方式创建，重复保存同一报告会复用原文件。
+
+真实模式每个 Case 默认重复运行三次，`--repeats` 可以覆盖。报告按 Case 输出成功率、最佳分、最差分、平均分、标准差和分差，并分别记录状态正确率、HIGH 目标命中率、误报、漏报、关键证据使用率、延迟和成本。`missed_existing_high` 记录模型遗漏的系统 HIGH，`irrelevant_evidence_refs` 记录审查请求之外的模型引用；HIGH 规则和修复建议由独立 rubric 评分器复核，分数理由与 `grader_evidence_refs` 一并保留。部分得分或程序断言与语义评分冲突时标为 `review_required`；这些样本进入人工复核集，不能由评分器自行改期望。
+
+`--budget <USD>` 在累计结论与评分成本超限后把当前运行记为 `BUDGET_EXCEEDED` 并中止剩余运行。中止结果和 `NOT_RUN` 不计入平均质量分。`--max-runs` 限制本次运行次数，未运行项保留为 `NOT_RUN`。
+
+只验证程序逻辑时使用显式 `--fixture-mode`，程序读取 Case 中的固定 `review.json` 和 `grade.json`。比较已有模型产物时使用 `--model-outputs <目录>`，它只执行离线计分，报告中 `quality_eligible=false`，不能作为真实 Agent 回测结果。两种非真模式默认只运行一次。
+
+`review-queue` 汇总历史报告中仍标记为 `review_required` 的样本，并显示已有审结状态。人工复核后用 `review-resolve` 记录结论和理由。`keep-expectation` 表示保留当前期望，`update-case` 表示需要人工修正 Case 后再回测，`fix-grader` 表示需要修正评分器后再回测。审结只关闭对应报告的复核项，不会自动修改期望、改变历史状态或绕过发布门槛。
+
+## 发布与回退
+
+修复后先运行包含原 Case 的完整真实回归集。`publish` 只接受 `mode=real`、`quality_eligible=true` 且所有重复运行严格通过的报告。候选和基线必须位于 `TAYAMA_HISTORY_DIR`（或默认历史目录）内、带有同名 `.sha256` 封存文件；复制到别处或手写的 JSON 不能发布。没有显式提供 `--baseline` 时，程序自动使用当前默认版本的回测报告做比较。存在新增失败、移除 Case、Case 成功率下降或平均分下降时拒绝发布。
+
+发布记录保存修复前后完整报告、逐 Case 差异、Agent 版本、规则版本、Skill 内容与哈希、评分器版本和当前二进制快照。默认发布目录在用户配置目录的 `TayamaAgent/releases/gate`，可用 `--release-dir` 或 `TAYAMA_RELEASE_DIR` 覆盖。
+
+`rollback` 默认回到上一版，也可用 `--to <版本>` 指定。程序会恢复该版本的二进制、Skill、报告和评分器记录，并输出 `active_binary`、`active_launcher` 与 `active_skill`。安装脚本提供的稳定命令会优先调用 `active_launcher`，让普通入口跟随发布和回退切换版本。直接运行 `active_binary` 时会使用同目录 `skills/gate-agent/SKILL.md`。
+
+`prune` 默认只预演，确定列表后加 `--apply` 才会删除旧的门禁运行记录。`--keep` 保留最近数量，`--max-age-days` 删除超龄记录，`--max-size-mb` 在总量超限时从最旧记录开始清理。最近一次 admission、存在 `feedback.json`、被后续运行引用、被 Case 的 `origin.json`、回测历史的 `source_run_ids` 或发布记录引用的运行始终受保护；输入损坏的运行也会保留。重复传入 `--cases-dir` 可扫描多个 Case 目录，历史目录和发布目录默认使用当前 Agent 的用户目录。
+
+## 目录
+
+门禁是独立 Go 模块，不导入 `diagnose-agent`。共享契约、运行、评测和发布从同级 `platform` 模块导入：
+
+```text
+gate-agent/
+  main.go            唯一命令行入口
+  gates/             增量、检查、审查、聚合和准出
+  internal/testutil/ 测试辅助
+  .cursor/skills/   门禁 Skill 与模型审查指引
+  cases/            固定 Case
+  templates/        业务仓接入模板
+```
+
+## 已知限制
+
+- 不会自动 `git fetch`，落后提交数和 `sync-branch` 都以本地已有的引用为准。
+- 隔离副本只保护业务仓文件，不等同于容器或虚拟机级沙箱；注册表命令仍可访问网络和本机外部资源。
+- 回放包当前只接受普通文件，包含符号链接的变更会按 `NOT_RUN` 拒绝执行。
+- 签字只记录名字，不验证身份。
+- 真实回测依赖配置的宿主执行器；未配置或执行器不可用时只返回 `NOT_RUN`。
+- 门禁命令仍在临时副本中准备和执行，真实审查模型读取的也是该副本。
+- 凭据检测按文本模式工作。门禁对回放包中的基线归档、diff、改动文件、注册表和输入采用拒绝策略，可能阻断包含示例密码或测试密钥的仓库；调整检测规则前不得直接修改已生成的证据。

@@ -1,0 +1,109 @@
+package gate
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	agentruntime "tayamaagent.local/platform/runtime"
+)
+
+type scriptGateJob struct {
+	ID          string
+	Command     string
+	Prepare     string
+	Ranges      any
+	SkipReason  string
+	Materialize func(context.Context) (string, error)
+	Check       func(workspace string) string
+}
+
+func remainingSeconds(deadline time.Time) float64 {
+	return time.Until(deadline).Seconds()
+}
+
+func runScriptGateJobs(record *agentruntime.Run, jobs []scriptGateJob, gateSeconds float64, overall time.Time) ([]map[string]any, error) {
+	results := make([]map[string]any, len(jobs))
+	errs := make([]error, len(jobs))
+	var wait sync.WaitGroup
+	for index, job := range jobs {
+		wait.Add(1)
+		go func(index int, job scriptGateJob) {
+			defer wait.Done()
+			gateDeadline := time.Now().Add(time.Duration(gateSeconds * float64(time.Second)))
+			if gateDeadline.After(overall) {
+				gateDeadline = overall
+			}
+			timeout := remainingSeconds(gateDeadline)
+			if job.SkipReason != "" || job.Command == "" || timeout <= 0 {
+				results[index], errs[index] = RunCheck(
+					"", record, job.ID, job.Command, timeout, job.Ranges,
+					job.SkipReason, "", "",
+				)
+				return
+			}
+			workspace := ""
+			unavailable := ""
+			if job.Materialize == nil {
+				unavailable = "没有可用的隔离副本，拒绝执行业务仓命令"
+			} else {
+				materializeCtx, materializeCancel := context.WithDeadline(
+					context.Background(), gateDeadline,
+				)
+				created, err := job.Materialize(materializeCtx)
+				materializeCancel()
+				if err != nil {
+					unavailable = "无法创建隔离副本：" + err.Error()
+				} else {
+					workspace = created
+					defer cleanupSandbox(workspace)
+					if err := record.Trace("command_isolation", "ok", agentruntime.TraceOptions{
+						Tool: job.Command, InputRef: "evidence/replay/manifest.json",
+						Detail: "Gate " + job.ID + " 在独立临时副本中执行",
+					}); err != nil {
+						errs[index] = err
+						return
+					}
+				}
+			}
+			if unavailable != "" {
+				if err := record.Trace("command_isolation", "NOT_RUN", agentruntime.TraceOptions{
+					Tool: job.Command, Detail: unavailable,
+				}); err != nil {
+					errs[index] = err
+					return
+				}
+			}
+			if unavailable == "" && job.Check != nil {
+				if partial := job.Check(workspace); partial != "" {
+					results[index], errs[index] = RunCheck(
+						workspace, record, job.ID, job.Command, remainingSeconds(gateDeadline),
+						job.Ranges, "", partial, "",
+					)
+					return
+				}
+			}
+			if unavailable == "" {
+				var err error
+				unavailable, err = PrepareWorkspace(
+					workspace, record, job.ID, job.Prepare, remainingSeconds(gateDeadline),
+				)
+				if err != nil {
+					errs[index] = err
+					return
+				}
+			}
+			results[index], errs[index] = RunCheck(
+				workspace, record, job.ID, job.Command, remainingSeconds(gateDeadline),
+				job.Ranges, "", "", unavailable,
+			)
+		}(index, job)
+	}
+	wait.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
+	return results, nil
+}

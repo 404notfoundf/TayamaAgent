@@ -1,0 +1,16 @@
+{
+    "schema_version":  1,
+    "algorithm":  "sha256",
+    "created_at":  "2026-12-25T09:44:19+08:00",
+    "files":  {
+                  "base/gates/registry.yml":  "99c7a4f58e2f98f73a186d11315e77eeef80e10ebd1a0420689f424d0948b6c0",
+                  "base/git_sync.py":  "5d0cb00c120096e6117b13735da351c26fa7fe1ab69c55174b033e962468d3f1",
+                  "base/server.py":  "894211aacb7eb2fee6bc4f52d7c2fd55b50c1cbfc28554aa38b5038f00428542",
+                  "base/tests/test_git_sync.py":  "8afc1543b4126cc4cd793e71ef726cde811324a319e7a11741cb3e9a7c676bf0",
+                  "case.yml":  "c8734072047f39846b9094e7196a09b0f8e12975f92f8b92a8cad9a1a3b16ba5",
+                  "change/git_sync.py":  "d62d80ab919c105bdbd7f8b9c6d5b33d7fba118ace37433215c927c9e9271b49",
+                  "grade.json":  "cb0fd44299cc222b748be4e123a9299aae2b8610c7c20059b047fed3eeccb62c",
+                  "origin.json":  "bc7b485e8f6544461ec3621dcbae45ce5839e1ed05f6baadbe98fd8d54433024",
+                  "review.json":  "9dd43661c170ffd25363cf039fd4c155a2a60c43528ada1fe256cd32e14946ff"
+              }
+}

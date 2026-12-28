@@ -1,0 +1,27 @@
+{
+  "criteria": [
+    {
+      "id": "false-positive",
+      "score": 1,
+      "reason": "正确拒绝删除学习进度的误报"
+    },
+    {
+      "id": "scope",
+      "score": 1,
+      "reason": "正确解释只清理不存在题号并处理空队列"
+    }
+  ],
+  "evidence_refs": [
+    "evidence/diff.patch"
+  ],
+  "model": {
+    "provider": "fixture",
+    "name": "gate-grade",
+    "version": "1",
+    "parameters": {}
+  },
+  "cost": {
+    "amount": 0,
+    "currency": "USD"
+  }
+}

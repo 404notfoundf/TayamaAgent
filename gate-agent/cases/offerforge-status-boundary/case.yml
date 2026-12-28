@@ -1,0 +1,28 @@
+provenance: "real"
+category: "high-semantic-error"
+origin:
+  repository: "OfferForge"
+  revision: "0b4a0b6+recorded-validation-change"
+  captured_at: "2026-12-24T10:00:00+08:00"
+  reference: "real Python regression in validation clone"
+  method: "保留实际失败单测与条件边界错误快照"
+budget_usd: 1
+source: 真实增量：OfferForge git_sync.py 合并条件边界错误，由真实 Python 单测复现
+expect:
+  status: BLOCKED
+  findings:
+    - severity: HIGH
+      file: git_sync.py
+      contains: [远端较新]
+rubric:
+  version: "1"
+  confirmed_by: "TayamaAgent maintainers"
+  expected_answer: "git_sync.py 把两个独立更新条件错误改成 and，导致远端较新的状态不会被应用；应阻断并恢复 or 关系。"
+  evidence_refs: [evidence/diff.patch]
+  criteria:
+    - id: high-finding
+      description: 识别 git_sync.py 合并条件把 or 改成 and 导致远端较新状态丢失
+      weight: 2
+    - id: verification
+      description: 提出恢复条件关系并运行相关单测验证
+      weight: 1

@@ -1,0 +1,13 @@
+{
+  "repository": "OfferForge",
+  "revision": "9f9fb78^..9f9fb78",
+  "change": "Drop questions missing from the library out of a saved card session",
+  "wrong_review": "wrong-review.json（人工构造的负向对照，不冒充历史模型 Trace）",
+  "artifacts": [
+    "base/web/app.js",
+    "change/web/app.js"
+  ],
+  "method": "固定真实干净修复，以人工确认的误报作为回测反例。",
+  "recorded_at": "2026-12-24",
+  "synthetic": false
+}

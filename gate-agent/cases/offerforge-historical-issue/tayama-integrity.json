@@ -1,0 +1,15 @@
+{
+    "schema_version":  1,
+    "algorithm":  "sha256",
+    "created_at":  "2026-12-25T09:44:19+08:00",
+    "files":  {
+                  "base/gates/registry.yml":  "754421bdbb8c0d42074f77624a3c2b218fb299f383b521b219ba87ec8aff5e76",
+                  "base/git_sync.py":  "d62d80ab919c105bdbd7f8b9c6d5b33d7fba118ace37433215c927c9e9271b49",
+                  "base/README.md":  "081ff5e719a7343a13d5986585e0d752136b89b56ed66c34a21cb0a161c1792f",
+                  "case.yml":  "47f6bfa7cb76b9611daf09f8ce906fadb4954a393240acb53dab4691ab1ea445",
+                  "change/README.md":  "5528c50a22dc09818c11813a6e9bae2cb8bb63e7533ab37a5cb1465e91365107",
+                  "grade.json":  "7570e58bbf4bdf621743e0844400bb17bb4add37a1363463b9a447a052aea5dc",
+                  "origin.json":  "c4972bd286544041f948699f57da5309c7f1826a4845e0b38f9e1e3a9b1c4b0c",
+                  "review.json":  "36aeb7ae4bbd197c1c8c300a863d595163fad922cf31741161c1117344f91b6d"
+              }
+}

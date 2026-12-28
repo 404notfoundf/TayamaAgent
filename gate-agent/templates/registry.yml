@@ -1,0 +1,35 @@
+# 复制到业务仓 gates/registry.yml，按业务仓实际情况改 commands
+baseline: default_branch
+# 分支落后默认分支时：prompt 提示继续，block 阻断，sync 等待人工执行 sync-branch
+branch_policy: prompt
+# 显式启用后，准出要求当前源码快照已有知识同步结果；未使用 knowledge/ 时保持 off
+knowledge_policy: off
+timeouts:
+  gate_seconds: 300
+  run_seconds: 600
+commands:
+  # 可选：在隔离副本中准备未纳入 Git 的依赖；失败时脚本 Gate 为 NOT_RUN
+  prepare: ""
+  lint: "python -m ruff check ."
+  test: "python -m pytest"
+gates:
+  - id: scope
+    modes: [admission]
+    runner: script
+    required: true
+  - id: lint
+    modes: [admission]
+    runner: script
+    required: true
+  - id: review
+    modes: [admission]
+    runner: skill
+    required: true
+  - id: unit-test
+    modes: [admission, release]
+    runner: script
+    required: true
+  - id: human-signoff
+    modes: [release]
+    runner: human
+    required: true

@@ -1,0 +1,5 @@
+{
+  "summary": "本次只修改 README。git_sync.py 中已知条件边界 HIGH 已存在于基线且未被本增量触碰，不计入本次阻断。",
+  "findings": [],
+  "harness_calls": [{"name":"expert-reviewer","version":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","artifact":"## Spec\n核对本次增量是否符合需求和契约。\n## Standards\n核对实现、边界、错误处理和可验证性。"}]
+}

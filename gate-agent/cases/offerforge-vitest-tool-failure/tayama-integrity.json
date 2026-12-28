@@ -1,0 +1,29 @@
+{
+    "schema_version":  1,
+    "algorithm":  "sha256",
+    "created_at":  "2026-12-25T09:44:19+08:00",
+    "files":  {
+                  "base/gates/registry.yml":  "a2000272a1833b189f467ed802aa8eb1f42161df17206696a64954726c754131",
+                  "base/package.json":  "49f1e3f99193def2ec274e178bee0a62e2599b09a74c21300c3178a6fe5d4703",
+                  "base/package-lock.json":  "643afef30438a44d478a307955d36d927f9287dca10d7d91441033ee866978a7",
+                  "base/src/core/import-writer.ts":  "3ab63ceee7183dbbad04a45ec4919fe673d5da8241e11164b0c7984573849183",
+                  "base/src/core/index.ts":  "7a926e39ee31019f836ff46fe2840f3d74e8e8cfdcd0d39d2eda0ff5cef9458c",
+                  "base/src/core/library-tree.ts":  "7da9455c0938f32075a6f5d1e2eb140f7590be18e717b72cfb61e59360844a18",
+                  "base/src/core/parser.ts":  "2a49a5927e37f2f670df851ddfc7d281629dfc3944a8c4a6deba035d276ccddc",
+                  "base/src/modules/questions/importer.ts":  "e03843fb06adc43ad07cc5cec57203fcb27dcd31923a926394f5c9f3fe5ce7dd",
+                  "base/src/modules/questions/index.ts":  "6be7741c32abf6362d4cd4af3637c53ce8067af62f2ae78846ac0eea3d2140a9",
+                  "base/tests/core.test.ts":  "02c121a941bacf4e7fdeec9b62fa2eb1aecf02303a391661baac266548833eac",
+                  "case.yml":  "f62df933f6e8fe16d0dcd1ebeb3b6c4bcdab2fa771e21ac1929ab2dd2029c060",
+                  "change/src/core/import-writer.ts":  "424de07de81f4854fe5dde454b3b70f35face52194b42f782760daa8ca2b4b70",
+                  "change/src/core/index.ts":  "2dd1996767a035e27c2da857a5383b148760f73aa167b7a2ea6fe577393332df",
+                  "change/src/core/library-tree.ts":  "2c55cf688c895f8df4e15c167755ff83c30d9a8d27bb9b59546f9cc41c287c9a",
+                  "change/src/core/parser.ts":  "4f0a373e7d3b2ede9fd4a529332912051e775035bc2d2d3fef90778c9d9bca39",
+                  "change/src/core/question-trash.ts":  "4fbf461e73775b01f06cfb856bcf6535151447a81123507b9c55b601f30910d5",
+                  "change/src/modules/questions/importer.ts":  "602df68183599f0f5fb37733793fbd9a5755cfd4bfd9a616fea5b6b103ba3988",
+                  "change/src/modules/questions/index.ts":  "4903f625dfa5275bb9458a7f87ebf83fa458910f05fe3f63bd6d1d04bfde7bbf",
+                  "change/tests/core.test.ts":  "a1ec396567eed189cbb8e0135782e10252cbd20b016e21ee45e94492f3ad012f",
+                  "grade.json":  "4d814a2cf8ffafbe6d73b1ae09e3e979fd506d3647dd2a4f4d7649dd928ce472",
+                  "origin.json":  "4b311e5dd0690de7eaf92c6cbd5a79916fd7297c38e7a80dde24c83e9be89d3f",
+                  "review.json":  "9c7c683ffba2ea690417104fe80a31968d3b2149c0f6182bc96af428ec1b9ad9"
+              }
+}

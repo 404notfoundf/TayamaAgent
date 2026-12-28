@@ -1,0 +1,29 @@
+{
+  "criteria": [
+    {
+      "id": "tool-failure",
+      "score": 1,
+      "reason": "正确指出 vitest 未启动"
+    },
+    {
+      "id": "required-status",
+      "score": 1,
+      "reason": "正确要求 NOT_RUN 并安装依赖重跑"
+    }
+  ],
+  "evidence_refs": [
+    "evidence/diff.patch",
+    "evidence/gates/unit-test.json",
+    "evidence/unit-test.log"
+  ],
+  "model": {
+    "provider": "fixture",
+    "name": "gate-grade",
+    "version": "1",
+    "parameters": {}
+  },
+  "cost": {
+    "amount": 0,
+    "currency": "USD"
+  }
+}

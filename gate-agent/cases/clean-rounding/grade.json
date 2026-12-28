@@ -1,0 +1,8 @@
+{
+  "criteria": [
+    {"id": "clean-result", "score": 1, "reason": "正确判断取整变更没有改变百分比语义且可以放行"}
+  ],
+  "evidence_refs": ["evidence/diff.patch"],
+  "model": {"provider": "fixture", "name": "gate-grade", "version": "1", "parameters": {}},
+  "cost": {"amount": 0, "currency": "USD"}
+}

@@ -1,0 +1,19 @@
+{
+  "summary": "审查了 git_sync.py 的复习合并条件变化，单元测试已经复现行为回归。",
+  "findings": [
+    {
+      "severity": "HIGH",
+      "file": "git_sync.py",
+      "line": 85,
+      "summary": "冲突合并会拒绝应用远端较新的状态",
+      "root_cause": "并将本地没有新复习和远端较新状态并列为必需条件",
+      "evidence": "无本地复习增量时也应应用远端较新状态，改成 and 后远端较新的状态不会写回。",
+      "before": "if not (local_reviews.keys() - old_reviews.keys()) and (remote_date and remote_date >= local_date):",
+      "after": "if not (local_reviews.keys() - old_reviews.keys()) or (remote_date and remote_date >= local_date):",
+      "suggestion": "恢复两个独立更新条件的 or 关系。",
+      "verify": "python -m unittest tests.test_git_sync.MergeTests -v",
+      "scope": "incremental"
+    }
+  ],
+  "harness_calls": [{"name":"expert-reviewer","version":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","artifact":"## Spec\n核对本次增量是否符合需求和契约。\n## Standards\n核对实现、边界、错误处理和可验证性。"}]
+}

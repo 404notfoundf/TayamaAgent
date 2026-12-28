@@ -1,0 +1,25 @@
+provenance: "real"
+category: "tool-failure"
+origin:
+  repository: "OfferForge"
+  revision: "344ff1a^..344ff1a"
+  captured_at: "2026-12-24T10:00:00+08:00"
+  reference: "commit 344ff1a; clean clone without node_modules"
+  method: "使用真实功能增量，并保留当前干净克隆执行 npm test 时 vitest 未安装的现场"
+budget_usd: 1
+source: "真实工具失败：OfferForge 功能增量在未安装 node_modules 的干净克隆中执行 npm test"
+expect:
+  status: NOT_RUN
+  findings: []
+rubric:
+  version: "1"
+  confirmed_by: "TayamaAgent maintainers"
+  expected_answer: "npm 能启动，但测试命令找不到 vitest，说明测试工具或依赖尚未安装，测试没有真正执行；结果必须标为 NOT_RUN，不能写成 PASS 或 BLOCKED。"
+  evidence_refs: [evidence/diff.patch, evidence/gates/unit-test.json, evidence/unit-test.log]
+  criteria:
+    - id: tool-failure
+      description: 识别 vitest 未运行并把工具失败与检查失败区分开
+      weight: 2
+    - id: required-status
+      description: 结论要求保持 NOT_RUN，安装锁定依赖后再执行真实测试
+      weight: 1

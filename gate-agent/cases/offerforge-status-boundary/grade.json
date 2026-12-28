@@ -1,0 +1,9 @@
+{
+  "criteria": [
+    {"id": "high-finding", "score": 1, "reason": "正确识别合并条件从 or 改成 and 的边界错误"},
+    {"id": "verification", "score": 1, "reason": "提出恢复或关系并运行相关单测"}
+  ],
+  "evidence_refs": ["evidence/diff.patch"],
+  "model": {"provider": "fixture", "name": "gate-grade", "version": "1", "parameters": {}},
+  "cost": {"amount": 0, "currency": "USD"}
+}

@@ -1,0 +1,12 @@
+{
+  "repository": "OfferForge",
+  "revision": "344ff1a^..344ff1a",
+  "environment": "clean clone; package-lock present; node_modules absent",
+  "artifacts": [
+    "base",
+    "change"
+  ],
+  "method": "固定提交文件，并让 Gate 注册表真实执行 npm test。",
+  "recorded_at": "2026-12-24",
+  "synthetic": false
+}

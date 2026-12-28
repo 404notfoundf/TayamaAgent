@@ -1,0 +1,13 @@
+{
+  "repository": "OfferForge",
+  "revision": "0b4a0b6+recorded-validation-change",
+  "incident": "合并条件把两个独立更新条件由 or 改为 and，远端较新状态不会写回。",
+  "artifacts": [
+    "base",
+    "change",
+    "tests/test_git_sync.py"
+  ],
+  "method": "由真实 Python 单测复现并固定修改前后快照。",
+  "recorded_at": "2026-12-24",
+  "synthetic": false
+}

@@ -1,0 +1,10 @@
+baseline: default_branch
+timeouts:
+  gate_seconds: 30
+  run_seconds: 60
+commands:
+  test: 'npm test'
+gates:
+  - {id: scope, modes: [admission], runner: script, required: true}
+  - {id: review, modes: [admission], runner: skill, required: true}
+  - {id: unit-test, modes: [admission], runner: script, required: true}

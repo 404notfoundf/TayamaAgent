@@ -1,0 +1,16 @@
+{
+    "schema_version":  1,
+    "algorithm":  "sha256",
+    "created_at":  "2026-12-25T09:44:19+08:00",
+    "files":  {
+                  "base/gates/registry.yml":  "754421bdbb8c0d42074f77624a3c2b218fb299f383b521b219ba87ec8aff5e76",
+                  "base/web/mobile/mobile.js":  "ac5aa86526e2f56dc36ade59b739dfe614993d24f9489262d6071821b3738da3",
+                  "base/web/sw.js":  "64461e17ee2ebd7247cf74e08f0f373600d1721e343897ac2bb6339d2b0739da",
+                  "case.yml":  "822e191968b3575c88d335babbd6260735cdd95d73957bb7d3e1e16edd05b7f9",
+                  "change/web/mobile/mobile.js":  "e0469822219c9a00064390283766fc6e4f45f45da97894a97ad5455d7a7cf9db",
+                  "change/web/sw.js":  "c0e3e14d31a90e7d63fcbeb5950160a8c774a30174d715ac7bc1580a821db606",
+                  "grade.json":  "5fb7243b7ad344878a806ba5a0fce413d37dd4d0aa061a1b9cc256ddc0edcf5b",
+                  "origin.json":  "8e020f2fed5088e3a057eb623c85aaf5ec9f700f9ae915a99f0696abdb60c70b",
+                  "review.json":  "858d74806d225cbb98cca2c73274413e927780d9042f068e80d0fb0e706d3bea"
+              }
+}

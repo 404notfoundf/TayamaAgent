@@ -1,0 +1,9 @@
+commands:
+  lint: '"{python}" -m compileall -q src'
+  test: '"{python}" -m unittest discover -s tests'
+gates:
+  - {id: scope, modes: [admission], runner: script}
+  - {id: lint, modes: [admission], runner: script}
+  - {id: review, modes: [admission], runner: skill}
+  - {id: unit-test, modes: [admission, release], runner: script}
+  - {id: human-signoff, modes: [release], runner: human}

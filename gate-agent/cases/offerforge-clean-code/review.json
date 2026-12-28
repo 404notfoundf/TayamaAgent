@@ -1,0 +1,5 @@
+{
+  "summary": "只把标签按钮委托查询限定在 #tabs，并更新缓存版本；行为修复明确，没有应阻断的问题。",
+  "findings": [],
+  "harness_calls": [{"name":"expert-reviewer","version":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","artifact":"## Spec\n核对本次增量是否符合需求和契约。\n## Standards\n核对实现、边界、错误处理和可验证性。"}]
+}

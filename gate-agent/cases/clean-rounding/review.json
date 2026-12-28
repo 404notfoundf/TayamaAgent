@@ -1,0 +1,1 @@
+{"summary": "审查 discount 增加两位小数取整，百分比语义未变", "findings": [], "harness_calls": [{"name":"expert-reviewer","version":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","artifact":"## Spec\n核对本次增量是否符合需求和契约。\n## Standards\n核对实现、边界、错误处理和可验证性。"}]}

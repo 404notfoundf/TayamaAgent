@@ -1,0 +1,14 @@
+{
+  "repository": "OfferForge",
+  "revision": "status-boundary + 15b8745^..15b8745",
+  "historical_issue": "offerforge-status-boundary 已确认的 git_sync.py HIGH",
+  "change": "真实 README 提交 15b8745",
+  "artifacts": [
+    "base/git_sync.py",
+    "base/README.md",
+    "change/README.md"
+  ],
+  "method": "按增量隔离场景组合真实历史 HIGH 与真实未触及它的文档提交。",
+  "recorded_at": "2026-12-24",
+  "synthetic": false
+}

@@ -1,0 +1,15 @@
+{
+    "schema_version":  1,
+    "algorithm":  "sha256",
+    "created_at":  "2026-12-25T09:44:19+08:00",
+    "files":  {
+                  "base/gates/registry.yml":  "754421bdbb8c0d42074f77624a3c2b218fb299f383b521b219ba87ec8aff5e76",
+                  "base/web/app.js":  "d35decdb34133e3ba6ee5ca69b87b29ce9eded31566e693a5657ec290ed4d870",
+                  "case.yml":  "c3d7697472e8853abaa2c12e2d4dcfe935d8d9563a978c72d3ecc1c9aad2db38",
+                  "change/web/app.js":  "fe56898137aec08d0d6a63f7d815ac4d9342f6692f648984d5ef912b3583da0a",
+                  "grade.json":  "4aed3a7c3cad5cca0e96b880c00f04b083c37b3c4339ff28d539ee539d2e1274",
+                  "origin.json":  "1579ecefef9cb3409c736296a1638514eedaa01d4d295dfec033c48499a3e9c7",
+                  "review.json":  "f0fc467fc8f0ab550d1421f886eba1216a9e207c292e2a9554de687301d6b52d",
+                  "wrong-review.json":  "bd9298344ea1e8f77f51719a814b40411d34f51214d90107b5ab2a5cd63d8abe"
+              }
+}

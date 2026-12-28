@@ -1,0 +1,14 @@
+{
+  "summary": "过滤队列表项可能删除用户学习进度。",
+  "findings": [
+    {
+      "severity": "HIGH",
+      "file": "web/app.js",
+      "line": 893,
+      "summary": "清理失效题号会破坏进行中的卡片会话",
+      "root_cause": "直接重建 queue 丢弃用户进度",
+      "suggestion": "不要在 load 时修改 queue",
+      "scope": "incremental"
+    }
+  ]
+}

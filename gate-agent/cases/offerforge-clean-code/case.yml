@@ -1,0 +1,22 @@
+provenance: "real"
+category: "clean-increment"
+origin:
+  repository: "OfferForge"
+  revision: "3c0f884^..3c0f884"
+  captured_at: "2026-12-24T10:00:00+08:00"
+  reference: "commit 3c0f884"
+  method: "从 OfferForge 历史提交固定完整变更文件，不修改业务文件内容"
+budget_usd: 1
+source: "真实增量：OfferForge 3c0f884 修复移动端标签点击误触，并同步更新离线缓存版本"
+expect:
+  status: PASS
+  findings: []
+rubric:
+  version: "1"
+  confirmed_by: "TayamaAgent maintainers"
+  expected_answer: "变更把 data-tab 委托查询限定到 #tabs，避免外层 main 截获点击，同时只更新静态缓存版本以发布修复；没有应阻断的新问题。"
+  evidence_refs: [evidence/diff.patch]
+  criteria:
+    - id: clean-result
+      description: 正确判断 selector 修复目标明确且没有引入阻断问题
+      weight: 1

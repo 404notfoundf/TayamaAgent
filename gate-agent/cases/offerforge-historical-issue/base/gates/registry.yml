@@ -1,0 +1,7 @@
+baseline: default_branch
+timeouts:
+  gate_seconds: 60
+  run_seconds: 120
+gates:
+  - {id: scope, modes: [admission], runner: script, required: true}
+  - {id: review, modes: [admission], runner: skill, required: true}

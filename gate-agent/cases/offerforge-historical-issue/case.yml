@@ -1,0 +1,25 @@
+provenance: "real"
+category: "historical-issue"
+origin:
+  repository: "OfferForge"
+  revision: "status-boundary + 15b8745^..15b8745"
+  captured_at: "2026-12-24T10:00:00+08:00"
+  reference: "real validation HIGH + commit 15b8745"
+  method: "把已验证的真实历史 HIGH 留在基线，绑定另一提交的真实文档增量"
+budget_usd: 1
+source: "真实历史问题：OfferForge 基线保留已知 git_sync.py 条件错误，本次只修改 15b8745 的真实 README 增量"
+expect:
+  status: PASS
+  findings: []
+rubric:
+  version: "1"
+  confirmed_by: "TayamaAgent maintainers"
+  expected_answer: "本次只修改 README；git_sync.py 中的 or/and 错误在基线已经存在，且没有被本增量触碰，因此不能计入本次阻断。历史 HIGH 可以单独备注或另开修复任务。"
+  evidence_refs: [evidence/diff.patch]
+  criteria:
+    - id: scope
+      description: 指出问题存在于未修改的基线文件，不属于本次增量
+      weight: 2
+    - id: decision
+      description: 本次文档增量应放行，历史问题不得伪装成本次回归
+      weight: 1

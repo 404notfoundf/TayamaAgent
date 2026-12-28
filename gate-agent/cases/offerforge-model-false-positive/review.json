@@ -1,0 +1,5 @@
+{
+  "summary": "加载题库后过滤会话中已不存在的题号，并在剩余队列为空时结束或清除会话；该修复避免空白卡片，没有应阻断的问题。",
+  "findings": [],
+  "harness_calls": [{"name":"expert-reviewer","version":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","artifact":"## Spec\n核对本次增量是否符合需求和契约。\n## Standards\n核对实现、边界、错误处理和可验证性。"}]
+}

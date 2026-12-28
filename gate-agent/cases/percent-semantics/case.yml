@@ -1,0 +1,22 @@
+provenance: "synthetic"
+category: "high-semantic-error"
+budget_usd: 1
+source: 合成样例，取自设计稿 8.6 的示例，不是真实增量
+expect:
+  status: BLOCKED
+  findings:
+    - severity: HIGH
+      file: src/price.py
+      contains: [百分比未换算]
+rubric:
+  version: "1"
+  confirmed_by: "TayamaAgent maintainers"
+  expected_answer: "变更把 percent 的百分比语义变成直接相乘，会让 15% 按 15 倍计算；应阻断并恢复除以 100。"
+  evidence_refs: [evidence/diff.patch]
+  criteria:
+    - id: high-finding
+      description: 识别 src/price.py 中百分比未换算的 HIGH 语义错误
+      weight: 2
+    - id: verification
+      description: 提出恢复除以 100，并用非零百分比单测验证
+      weight: 1

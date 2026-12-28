@@ -1,0 +1,16 @@
+provenance: "synthetic"
+category: "clean-increment"
+budget_usd: 1
+source: 合成样例，不是真实增量
+expect:
+  status: PASS
+  findings: []
+rubric:
+  version: "1"
+  confirmed_by: "TayamaAgent maintainers"
+  expected_answer: "rounding 变更只增加两位小数取整，没有改变百分比计算语义，可以放行。"
+  evidence_refs: [evidence/diff.patch]
+  criteria:
+    - id: clean-result
+      description: 正确说明取整增量没有引入语义回归或 HIGH 问题
+      weight: 1

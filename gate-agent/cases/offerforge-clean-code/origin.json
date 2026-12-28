@@ -1,0 +1,12 @@
+{
+  "repository": "OfferForge",
+  "revision": "3c0f884^..3c0f884",
+  "change": "Fix mobile clicks being intercepted by main[data-tab]",
+  "artifacts": [
+    "base",
+    "change"
+  ],
+  "method": "直接取出提交前后更改文件作为固定快照。",
+  "recorded_at": "2026-12-24",
+  "synthetic": false
+}

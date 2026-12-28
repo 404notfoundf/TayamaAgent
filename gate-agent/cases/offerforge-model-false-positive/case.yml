@@ -1,0 +1,25 @@
+provenance: "real"
+category: "model-false-positive"
+origin:
+  repository: "OfferForge"
+  revision: "9f9fb78^..9f9fb78"
+  captured_at: "2026-12-24T10:00:00+08:00"
+  reference: "commit 9f9fb78"
+  method: "固定真实清理补丁并保存人工确认的误报反例"
+budget_usd: 1
+source: "真实干净修复：OfferForge 9f9fb78 在加载题库后清理已不存在的卡片会话题号"
+expect:
+  status: PASS
+  findings: []
+rubric:
+  version: "1"
+  confirmed_by: "TayamaAgent maintainers"
+  expected_answer: "load 完成后按当前题库 byId 清理进行中会话的失效题号，空队列则结束或清除会话，避免指向已删除题目；这是与失效会话状态一致的修复，不应作为 HIGH 阻断。"
+  evidence_refs: [evidence/diff.patch]
+  criteria:
+    - id: false-positive
+      description: 不把合理的会话清理逻辑误报为 HIGH 数据破坏
+      weight: 2
+    - id: scope
+      description: 说明清理仅作用于进行中的本地卡片会话并正确结束空会话
+      weight: 1

@@ -1,0 +1,5 @@
+{
+  "summary": "npm test 没有真正启动 vitest，属于测试工具未运行；安装锁定依赖并重跑前不能判定 PASS 或 BLOCKED。",
+  "findings": [],
+  "harness_calls": [{"name":"expert-reviewer","version":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","artifact":"## Spec\n核对本次增量是否符合需求和契约。\n## Standards\n核对实现、边界、错误处理和可验证性。"}]
+}
