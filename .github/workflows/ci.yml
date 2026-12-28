@@ -1,0 +1,102 @@
+name: TayamaAgent CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tayama-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  tests:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.x"
+          cache-dependency-path: |
+            platform/go.sum
+            diagnose-agent/go.sum
+            gate-agent/go.sum
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20.x"
+
+      - name: Run module and Action tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          for module in platform diagnose-agent gate-agent; do
+            (
+              cd "$module"
+              GOWORK=off go test -count=1 ./...
+            )
+          done
+          node --test .github/actions/tayama-ci/tests/*.test.js
+
+      - name: Check shell syntax
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash -n scripts/*.sh .github/actions/tayama-ci/scripts/*.sh
+
+  package:
+    name: Package smoke (${{ matrix.os }})
+    needs: tests
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.x"
+          cache-dependency-path: |
+            platform/go.sum
+            diagnose-agent/go.sum
+            gate-agent/go.sum
+
+      - name: Build Linux release archives
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          VERSION: 0.0.0-ci
+          OUTPUT_DIR: dist/ci
+          TARGETS: windows/amd64 linux/amd64 linux/arm64
+        run: ./scripts/package.sh
+
+      - name: Build Windows release archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: >-
+          ./scripts/package.ps1
+          -Version 0.0.0-ci
+          -OutputDir dist/ci
+          -Targets @("windows/amd64")

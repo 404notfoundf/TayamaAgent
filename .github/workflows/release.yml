@@ -1,0 +1,500 @@
+name: TayamaAgent release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version without the leading v, for example 0.1.4
+        required: true
+        type: string
+      release_tag:
+        description: GitHub Release tag, which must equal v plus version
+        required: true
+        type: string
+      baseline_tag:
+        description: Existing GitHub Release tag used as the regression baseline
+        required: true
+        type: string
+      commit_sha:
+        description: Exact lowercase commit SHA currently at main
+        required: true
+        type: string
+      budget_usd:
+        description: Maximum model cost for each Agent and backtest variant
+        required: true
+        default: "20.00"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tayama-release-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate release request
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Validate exact main commit and release tags
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          BASELINE_TAG: ${{ inputs.baseline_tag }}
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+          BUDGET_USD: ${{ inputs.budget_usd }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = "refs/heads/main" || {
+            echo "::error::releases must be dispatched from main"
+            exit 1
+          }
+          test "$COMMIT_SHA" = "$GITHUB_SHA" || {
+            echo "::error::commit_sha must equal the dispatched main commit"
+            exit 1
+          }
+          [[ "$COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "::error::commit_sha must be a full lowercase commit SHA"
+            exit 1
+          }
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9._-]+)?$ ]] || {
+            echo "::error::version format is invalid"
+            exit 1
+          }
+          test "$RELEASE_TAG" = "v$VERSION" || {
+            echo "::error::release_tag must equal v plus version"
+            exit 1
+          }
+          [[ "$BASELINE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9._-]+)?$ ]] || {
+            echo "::error::baseline_tag format is invalid"
+            exit 1
+          }
+          test "$BASELINE_TAG" != "$RELEASE_TAG" || {
+            echo "::error::baseline_tag must differ from release_tag"
+            exit 1
+          }
+          [[ "$BUDGET_USD" =~ ^[0-9]+([.][0-9]+)?$ ]] || {
+            echo "::error::budget_usd must be a non-negative number"
+            exit 1
+          }
+          awk -v value="$BUDGET_USD" 'BEGIN { exit !(value > 0) }' || {
+            echo "::error::budget_usd must be greater than zero"
+            exit 1
+          }
+          gh release view "$BASELINE_TAG" >/dev/null
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "::error::release $RELEASE_TAG already exists"
+            exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "::error::tag $RELEASE_TAG already exists"
+            exit 1
+          fi
+
+  checks:
+    name: CI and release checks
+    needs: validate
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    name: Package candidate for regression
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out exact candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.x"
+          cache-dependency-path: |
+            platform/go.sum
+            diagnose-agent/go.sum
+            gate-agent/go.sum
+
+      - name: Build candidate archives with commit metadata
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+          BUILD_VCS: "true"
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$COMMIT_SHA"
+          ./scripts/package.sh
+          (
+            cd dist
+            for seal in *.sha256; do
+              sha256sum -c "$seal"
+            done
+          )
+
+      - name: Upload candidate archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: tayama-agent-release-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+  backtest:
+    name: Real backtest (${{ matrix.agent }}, ${{ matrix.variant }})
+    needs: package
+    runs-on: ubuntu-latest
+    environment: tayama-agent-release
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - agent: diagnose
+            module: diagnose-agent
+            binary: tayama-diagnose
+            skill: diagnose-agent/.cursor/skills/diagnose-agent/SKILL.md
+            variant: baseline
+          - agent: diagnose
+            module: diagnose-agent
+            binary: tayama-diagnose
+            skill: diagnose-agent/.cursor/skills/diagnose-agent/SKILL.md
+            variant: candidate
+          - agent: gate
+            module: gate-agent
+            binary: tayama-gate
+            skill: gate-agent/.cursor/skills/gate-agent/SKILL.md
+            variant: baseline
+          - agent: gate
+            module: gate-agent
+            binary: tayama-gate
+            skill: gate-agent/.cursor/skills/gate-agent/SKILL.md
+            variant: candidate
+    steps:
+      - name: Check out exact candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out released baseline
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.baseline_tag }}
+          path: .release-baseline
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.x"
+          cache-dependency-path: |
+            platform/go.sum
+            diagnose-agent/go.sum
+            gate-agent/go.sum
+
+      - name: Download candidate archives
+        uses: actions/download-artifact@v4
+        with:
+          name: tayama-agent-release-dist
+          path: dist
+
+      - name: Require model credential
+        shell: bash
+        env:
+          CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+        run: |
+          if [ -z "${CURSOR_API_KEY:-}" ]; then
+            echo "::error::Set CURSOR_API_KEY in the tayama-agent-release Environment"
+            exit 1
+          fi
+
+      - name: Install pinned Cursor CLI
+        shell: bash
+        run: |
+          bash scripts/install-cursor-cli.sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Run real regression case set
+        shell: bash
+        env:
+          CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+          VERSION: ${{ inputs.version }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          BASELINE_TAG: ${{ inputs.baseline_tag }}
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+          BUDGET_USD: ${{ inputs.budget_usd }}
+          AGENT: ${{ matrix.agent }}
+          MODULE: ${{ matrix.module }}
+          BINARY_NAME: ${{ matrix.binary }}
+          SKILL_PATH: ${{ matrix.skill }}
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          baseline_root="$GITHUB_WORKSPACE/.release-baseline"
+          baseline_commit="$(git -C "$baseline_root" rev-parse HEAD)"
+          git -C "$GITHUB_WORKSPACE" merge-base --is-ancestor "$baseline_commit" "$COMMIT_SHA" || {
+            echo "::error::baseline_tag must be an ancestor of commit_sha"
+            exit 1
+          }
+          candidate_package="$RUNNER_TEMP/candidate-package"
+          baseline_binary="$RUNNER_TEMP/baseline-bin/$BINARY_NAME"
+          history="$RUNNER_TEMP/history/$AGENT-$VARIANT"
+          mkdir -p "$candidate_package" "$(dirname "$baseline_binary")" "$history"
+
+          baseline_version="${BASELINE_TAG#v}"
+          if [ "$VARIANT" = "baseline" ]; then
+            source_root="$baseline_root"
+            expected_version="$baseline_version"
+            expected_commit="$baseline_commit"
+            skill_hash="$(sha256sum "$baseline_root/$SKILL_PATH" | awk '{print $1}')"
+            (
+              cd "$baseline_root/$MODULE"
+              GOWORK=off CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+                go build -trimpath -buildvcs=true \
+                -ldflags "-s -w -X main.version=$baseline_version -X main.rulesVersion=1 -X main.skillHash=$skill_hash" \
+                -o "$baseline_binary" .
+            )
+            binary="$baseline_binary"
+          else
+            source_root="$GITHUB_WORKSPACE"
+            expected_version="$VERSION"
+            expected_commit="$COMMIT_SHA"
+            skill_hash="$(sha256sum "$source_root/$SKILL_PATH" | awk '{print $1}')"
+            tar -xzf "$GITHUB_WORKSPACE/dist/tayama-agent-$VERSION-linux-amd64.tar.gz" \
+              -C "$candidate_package"
+            binary="$candidate_package/$BINARY_NAME"
+          fi
+
+          test -x "$binary"
+          test "$("$binary" version)" = "$BINARY_NAME $expected_version"
+
+          set +e
+          (
+            cd "$source_root"
+            "$binary" backtest \
+              --cases-dir "$source_root/$MODULE/cases" \
+              --runner bash \
+              --runner-arg "$GITHUB_WORKSPACE/scripts/runner-cursor.sh" \
+              --skill-file "$source_root/$SKILL_PATH" \
+              --history-dir "$history" \
+              --output "$RUNNER_TEMP/backtest-$AGENT-$VARIANT.json" \
+              --budget "$BUDGET_USD"
+          )
+          status=$?
+          set -e
+          if [ "$VARIANT" = "candidate" ]; then
+            test "$status" -eq 0
+          else
+            case "$status" in
+              0|1) ;;
+              *)
+                echo "::error::baseline backtest was incomplete with exit code $status"
+                exit "$status"
+                ;;
+            esac
+          fi
+
+          mapfile -t reports < <(find "$history" -maxdepth 1 -type f -name '*.json' -print | sort)
+          test "${#reports[@]}" -eq 1
+          report="${reports[0]}"
+          jq -e \
+            --arg agent "$AGENT" \
+            --arg version "$expected_version" \
+            --arg skill_hash "sha256:$skill_hash" \
+            --arg commit "$expected_commit" \
+            --arg variant "$VARIANT" \
+            '
+              .agent == $agent and
+              .mode == "real" and
+              .quality_eligible == true and
+              .runtime.agent_version == $version and
+              .runtime.rules_version == "1" and
+              .runtime.skill_hash == $skill_hash and
+              .git_commit == $commit and
+              .environment.git_modified == false and
+              .runs_per_case == 3 and
+              .total_cases > 0 and
+              .total > 0 and
+              .not_run == 0 and
+              .partial == 0 and
+              .budget_exceeded == 0 and
+              .aborted == false and
+              .scored_runs == .total and
+              (if $variant == "candidate" then
+                 .passed == .total and .failed == 0 and .mean_score == 1
+               else
+                 .failed >= 0
+               end)
+            ' "$report" >/dev/null
+          jq -r --arg report "$(basename "$report")" '{
+            agent: .agent,
+            git_commit: .git_commit,
+            report: $report,
+            passed: .passed,
+            total: .total,
+            mean_score: .mean_score,
+            total_cost: .total_cost
+          }' "$report" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload immutable backtest report
+        uses: actions/upload-artifact@v4
+        with:
+          name: tayama-release-report-${{ matrix.agent }}-${{ matrix.variant }}
+          path: ${{ runner.temp }}/history/${{ matrix.agent }}-${{ matrix.variant }}/
+          if-no-files-found: error
+          retention-days: 90
+
+  regression:
+    name: Apply release regression gate
+    needs: [package, backtest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out exact candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download candidate archives
+        uses: actions/download-artifact@v4
+        with:
+          name: tayama-agent-release-dist
+          path: dist
+
+      - name: Download diagnose baseline report
+        uses: actions/download-artifact@v4
+        with:
+          name: tayama-release-report-diagnose-baseline
+          path: reports/diagnose-baseline
+
+      - name: Download diagnose candidate report
+        uses: actions/download-artifact@v4
+        with:
+          name: tayama-release-report-diagnose-candidate
+          path: reports/diagnose-candidate
+
+      - name: Download gate baseline report
+        uses: actions/download-artifact@v4
+        with:
+          name: tayama-release-report-gate-baseline
+          path: reports/gate-baseline
+
+      - name: Download gate candidate report
+        uses: actions/download-artifact@v4
+        with:
+          name: tayama-release-report-gate-candidate
+          path: reports/gate-candidate
+
+      - name: Run publish regression gate for both Agents
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          candidate_package="$RUNNER_TEMP/candidate-package"
+          candidate_binary_root="$RUNNER_TEMP/candidate-bin"
+          mkdir -p "$candidate_package" "$candidate_binary_root"
+          tar -xzf "$GITHUB_WORKSPACE/dist/tayama-agent-$VERSION-linux-amd64.tar.gz" \
+            -C "$candidate_package"
+          cp "$candidate_package/tayama-diagnose" "$candidate_binary_root/tayama-diagnose"
+          cp "$candidate_package/tayama-gate" "$candidate_binary_root/tayama-gate"
+
+          for agent in diagnose gate; do
+            history="$GITHUB_WORKSPACE/history/$agent"
+            releases="$RUNNER_TEMP/releases/$agent"
+            mkdir -p "$history" "$releases"
+            cp "$GITHUB_WORKSPACE/reports/$agent-baseline"/* "$history"/
+            cp "$GITHUB_WORKSPACE/reports/$agent-candidate"/* "$history"/
+            mapfile -t baseline < <(find "$GITHUB_WORKSPACE/reports/$agent-baseline" \
+              -maxdepth 1 -type f -name '*.json' -print)
+            mapfile -t candidate < <(find "$GITHUB_WORKSPACE/reports/$agent-candidate" \
+              -maxdepth 1 -type f -name '*.json' -print)
+            test "${#baseline[@]}" -eq 1
+            test "${#candidate[@]}" -eq 1
+            if [ "$agent" = "diagnose" ]; then
+              binary="$candidate_binary_root/tayama-diagnose"
+              skill="$GITHUB_WORKSPACE/diagnose-agent/.cursor/skills/diagnose-agent/SKILL.md"
+            else
+              binary="$candidate_binary_root/tayama-gate"
+              skill="$GITHUB_WORKSPACE/gate-agent/.cursor/skills/gate-agent/SKILL.md"
+            fi
+            TAYAMA_HISTORY_DIR="$history" "$binary" publish \
+              --version "$VERSION" \
+              --candidate "${candidate[0]}" \
+              --baseline "${baseline[0]}" \
+              --skill-file "$skill" \
+              --release-dir "$releases" > "$RUNNER_TEMP/publish-$agent.json"
+          done
+
+      - name: Upload release records
+        uses: actions/upload-artifact@v4
+        with:
+          name: tayama-agent-release-records
+          path: ${{ runner.temp }}/releases/
+          if-no-files-found: error
+          retention-days: 90
+
+  publish:
+    name: Publish approved GitHub Release
+    needs: regression
+    runs-on: ubuntu-latest
+    environment: tayama-agent-release
+    permissions:
+      contents: write
+    timeout-minutes: 15
+    steps:
+      - name: Download candidate archives
+        uses: actions/download-artifact@v4
+        with:
+          name: tayama-agent-release-dist
+          path: dist
+
+      - name: Download release records
+        uses: actions/download-artifact@v4
+        with:
+          name: tayama-agent-release-records
+          path: records
+
+      - name: Publish verified GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = "refs/heads/main"
+          test "$COMMIT_SHA" = "$GITHUB_SHA"
+          (
+            cd dist
+            for seal in *.sha256; do
+              sha256sum -c "$seal"
+            done
+          )
+          evidence="dist/tayama-agent-$VERSION-release-records.tar.gz"
+          tar -czf "$evidence" -C records .
+          (
+            cd dist
+            sha256sum "$(basename "$evidence")" > "$(basename "$evidence").sha256"
+          )
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "::error::release $RELEASE_TAG already exists"
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" dist/* \
+            --target "$COMMIT_SHA" \
+            --title "TayamaAgent v$VERSION" \
+            --generate-notes

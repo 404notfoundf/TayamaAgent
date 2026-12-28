@@ -1,0 +1,313 @@
+name: Tayama Gate Actions
+description: Install a verified Tayama Agent release and run admission, final Agent review, or release checks.
+
+inputs:
+  operation:
+    description: "Action operation: admission, review, or release."
+    required: false
+    default: admission
+  version:
+    description: Tayama Agent release version. Defaults to the action tag when it is vX.Y.Z.
+    required: false
+    default: ""
+  repository:
+    description: GitHub repository that owns the release assets. Defaults to the action repository.
+    required: false
+    default: ""
+  release-base-url:
+    description: Alternative base URL containing the release archive and matching .sha256 file.
+    required: false
+    default: ""
+  archive-path:
+    description: Local release archive path for offline or self-hosted use. Its .sha256 sidecar is required.
+    required: false
+    default: ""
+  github-token:
+    description: Optional read token for downloading release assets from a private repository.
+    required: false
+    default: ""
+  repo-root:
+    description: Business repository root.
+    required: false
+    default: "."
+  task:
+    description: Coding task summary used when starting a new workflow.
+    required: false
+    default: ""
+  reference:
+    description: External reference such as a pull request number.
+    required: false
+    default: ""
+  baseline:
+    description: Baseline ref used by the gate. The repository registry chooses the default when empty.
+    required: false
+    default: ""
+  workflow:
+    description: Existing workflow ID to resume instead of starting a new workflow.
+    required: false
+    default: ""
+  timeout-seconds:
+    description: Gate admission timeout in seconds.
+    required: false
+    default: "900"
+  upload-artifact:
+    description: Upload the workflow handoff and gate evidence as a workflow artifact.
+    required: false
+    default: "true"
+  artifact-name:
+    description: Artifact name override. Required when the same job invokes the action in a matrix.
+    required: false
+    default: ""
+  retention-days:
+    description: Artifact retention in days.
+    required: false
+    default: "7"
+  gate-run-id:
+    description: Existing admission run ID for review, or the exact admission run required by release.
+    required: false
+    default: ""
+  agent-runner:
+    description: Runner for final Agent review. Use cursor for the bundled Cursor CLI adapter or provide an executable.
+    required: false
+    default: cursor
+  agent-runner-args:
+    description: JSON array of arguments passed to agent-runner.
+    required: false
+    default: "[]"
+  agent-skill-file:
+    description: Gate Skill file. Defaults to the Gate Skill included in the verified archive.
+    required: false
+    default: ""
+  harness-skill-file:
+    description: Path to the current Harness expert-reviewer SKILL.md. Required for code admission review.
+    required: false
+    default: ""
+  cursor-home:
+    description: Cursor home containing installed Harness Skills when harness-skill-file is not used.
+    required: false
+    default: ""
+  cursor-api-key:
+    description: Explicit Cursor API key passed only to the final Agent runner.
+    required: false
+    default: ""
+  agent-timeout-seconds:
+    description: Final Agent review timeout in seconds.
+    required: false
+    default: "300"
+  signoff-by:
+    description: Human signer passed explicitly to release.
+    required: false
+    default: ""
+  release-draft-path:
+    description: Absolute or repository-relative release-draft.json containing the actual harness-quality result.
+    required: false
+    default: ""
+  release-draft-root:
+    description: Optional directory that confines release-draft-path, such as a downloaded Artifact directory.
+    required: false
+    default: ""
+
+outputs:
+  workflow-id:
+    description: Workflow ID started or resumed by the action.
+    value: ${{ steps.handoff.outputs.workflow_id }}
+  gate-run-id:
+    description: Gate admission or release run ID.
+    value: ${{ steps.handoff.outputs.gate_run_id || steps.gate_linux.outputs.gate_run_id || steps.gate_windows.outputs.gate_run_id }}
+  gate-status:
+    description: Final gate status returned by admission, review, or release.
+    value: ${{ steps.handoff.outputs.gate_status || steps.gate_linux.outputs.gate_status || steps.gate_windows.outputs.gate_status }}
+  ready-for-agent:
+    description: True when the run is PARTIAL and ready for external model review.
+    value: ${{ steps.handoff.outputs.ready_for_agent || steps.gate_linux.outputs.ready_for_agent || steps.gate_windows.outputs.ready_for_agent }}
+  handoff-path:
+    description: Absolute path to ci-handoff.json.
+    value: ${{ steps.handoff.outputs.handoff_path }}
+  gate-result-path:
+    description: Absolute path to the final gate result.json.
+    value: ${{ steps.handoff.outputs.gate_result_path || steps.gate_linux.outputs.result_path || steps.gate_windows.outputs.result_path }}
+  gate-run-dir:
+    description: Absolute path to the final gate run directory.
+    value: ${{ steps.handoff.outputs.gate_run_dir || steps.gate_linux.outputs.run_dir || steps.gate_windows.outputs.run_dir }}
+  review-outcome:
+    description: Final Agent review status when operation is review.
+    value: ${{ steps.gate_linux.outputs.review_outcome || steps.gate_windows.outputs.review_outcome }}
+  artifact-name:
+    description: Name of the uploaded evidence artifact.
+    value: ${{ steps.handoff.outputs.artifact_name || steps.gate_linux.outputs.artifact_name || steps.gate_windows.outputs.artifact_name }}
+
+runs:
+  using: composite
+  steps:
+    - name: Validate operation on Linux
+      if: ${{ runner.os == 'Linux' }}
+      shell: bash
+      env:
+        TAYAMA_OPERATION: ${{ inputs.operation }}
+      run: |
+        case "$TAYAMA_OPERATION" in
+          admission|review|release) ;;
+          *) echo "::error::operation must be admission, review, or release"; exit 1 ;;
+        esac
+
+    - name: Validate operation on Windows
+      if: ${{ runner.os == 'Windows' }}
+      shell: powershell
+      env:
+        TAYAMA_OPERATION: ${{ inputs.operation }}
+      run: |
+        if ($env:TAYAMA_OPERATION -notin @("admission", "review", "release")) {
+            Write-Error "operation must be admission, review, or release"
+            exit 1
+        }
+
+    - name: Reject unsupported macOS runner
+      if: ${{ runner.os == 'macOS' }}
+      shell: bash
+      run: |
+        echo "::error::Tayama Gate does not provide a supported macOS isolation executor."
+        exit 1
+
+    - name: Install verified release on Linux
+      id: install_linux
+      if: ${{ runner.os == 'Linux' }}
+      shell: bash
+      env:
+        TAYAMA_ACTION_PATH: ${{ github.action_path }}
+        TAYAMA_VERSION_INPUT: ${{ inputs.version }}
+        TAYAMA_REPOSITORY: ${{ inputs.repository || github.action_repository }}
+        TAYAMA_RELEASE_BASE_URL: ${{ inputs.release-base-url }}
+        TAYAMA_ARCHIVE_PATH: ${{ inputs.archive-path }}
+        TAYAMA_GITHUB_TOKEN: ${{ inputs.github-token }}
+        TAYAMA_SERVER_URL: ${{ github.server_url }}
+        TAYAMA_ACTION_REF: ${{ github.action_ref }}
+      run: bash "$TAYAMA_ACTION_PATH/scripts/install.sh"
+
+    - name: Install verified release on Windows
+      id: install_windows
+      if: ${{ runner.os == 'Windows' }}
+      shell: powershell
+      env:
+        TAYAMA_ACTION_PATH: ${{ github.action_path }}
+        TAYAMA_VERSION_INPUT: ${{ inputs.version }}
+        TAYAMA_REPOSITORY: ${{ inputs.repository || github.action_repository }}
+        TAYAMA_RELEASE_BASE_URL: ${{ inputs.release-base-url }}
+        TAYAMA_ARCHIVE_PATH: ${{ inputs.archive-path }}
+        TAYAMA_GITHUB_TOKEN: ${{ inputs.github-token }}
+        TAYAMA_SERVER_URL: ${{ github.server_url }}
+        TAYAMA_ACTION_REF: ${{ github.action_ref }}
+      run: "& (Join-Path $env:TAYAMA_ACTION_PATH 'scripts/install.ps1')"
+
+    - name: Run Tayama CI admission on Linux
+      id: run_linux
+      if: ${{ inputs.operation == 'admission' && runner.os == 'Linux' }}
+      shell: bash
+      env:
+        TAYAMA_ACTION_PATH: ${{ github.action_path }}
+        TAYAMA_BIN_DIR: ${{ steps.install_linux.outputs.bin_dir }}
+        TAYAMA_REPO_ROOT: ${{ inputs.repo-root }}
+        TAYAMA_TASK: ${{ inputs.task }}
+        TAYAMA_REFERENCE: ${{ inputs.reference }}
+        TAYAMA_BASELINE: ${{ inputs.baseline }}
+        TAYAMA_WORKFLOW: ${{ inputs.workflow }}
+        TAYAMA_TIMEOUT_SECONDS: ${{ inputs.timeout-seconds }}
+      run: bash "$TAYAMA_ACTION_PATH/scripts/run-ci.sh"
+
+    - name: Run Tayama CI admission on Windows
+      id: run_windows
+      if: ${{ inputs.operation == 'admission' && runner.os == 'Windows' }}
+      shell: powershell
+      env:
+        TAYAMA_ACTION_PATH: ${{ github.action_path }}
+        TAYAMA_BIN_DIR: ${{ steps.install_windows.outputs.bin_dir }}
+        TAYAMA_REPO_ROOT: ${{ inputs.repo-root }}
+        TAYAMA_TASK: ${{ inputs.task }}
+        TAYAMA_REFERENCE: ${{ inputs.reference }}
+        TAYAMA_BASELINE: ${{ inputs.baseline }}
+        TAYAMA_WORKFLOW: ${{ inputs.workflow }}
+        TAYAMA_TIMEOUT_SECONDS: ${{ inputs.timeout-seconds }}
+      run: "& (Join-Path $env:TAYAMA_ACTION_PATH 'scripts/run-ci.ps1')"
+
+    - name: Read CI handoff
+      id: handoff
+      if: ${{ always() && inputs.operation == 'admission' && (steps.run_linux.outcome != 'skipped' || steps.run_windows.outcome != 'skipped') }}
+      uses: actions/github-script@v7
+      env:
+        TAYAMA_ACTION_PATH: ${{ github.action_path }}
+        TAYAMA_OUTPUT_LINUX: ${{ steps.run_linux.outputs.stdout_path }}
+        TAYAMA_OUTPUT_WINDOWS: ${{ steps.run_windows.outputs.stdout_path }}
+        TAYAMA_OUTCOME_LINUX: ${{ steps.run_linux.outcome }}
+        TAYAMA_OUTCOME_WINDOWS: ${{ steps.run_windows.outcome }}
+        TAYAMA_REPO_ROOT: ${{ inputs.repo-root }}
+        TAYAMA_ARTIFACT_NAME: ${{ inputs.artifact-name }}
+        TAYAMA_RETENTION_DAYS: ${{ inputs.retention-days }}
+      with:
+        script: |
+          const parseHandoff = require(`${process.env.TAYAMA_ACTION_PATH}/scripts/parse-handoff.js`);
+          await parseHandoff({ core, context });
+
+    - name: Run final Agent review or release on Linux
+      id: gate_linux
+      if: ${{ (inputs.operation == 'review' || inputs.operation == 'release') && runner.os == 'Linux' }}
+      shell: bash
+      env:
+        TAYAMA_ACTION_PATH: ${{ github.action_path }}
+        TAYAMA_OPERATION: ${{ inputs.operation }}
+        TAYAMA_BIN_DIR: ${{ steps.install_linux.outputs.bin_dir }}
+        TAYAMA_REPO_ROOT: ${{ inputs.repo-root }}
+        TAYAMA_GATE_RUN_ID: ${{ inputs.gate-run-id }}
+        TAYAMA_AGENT_RUNNER: ${{ inputs.agent-runner }}
+        TAYAMA_AGENT_RUNNER_ARGS: ${{ inputs.agent-runner-args }}
+        TAYAMA_AGENT_SKILL_FILE: ${{ inputs.agent-skill-file }}
+        TAYAMA_HARNESS_SKILL_FILE: ${{ inputs.harness-skill-file }}
+        TAYAMA_CURSOR_HOME: ${{ inputs.cursor-home }}
+        CURSOR_API_KEY: ${{ inputs.cursor-api-key }}
+        TAYAMA_AGENT_TIMEOUT_SECONDS: ${{ inputs.agent-timeout-seconds }}
+        TAYAMA_SIGNOFF_BY: ${{ inputs.signoff-by }}
+        TAYAMA_RELEASE_DRAFT_PATH: ${{ inputs.release-draft-path }}
+        TAYAMA_RELEASE_DRAFT_ROOT: ${{ inputs.release-draft-root }}
+        TAYAMA_ARTIFACT_NAME: ${{ inputs.artifact-name }}
+      run: node "$TAYAMA_ACTION_PATH/scripts/run-gate.js"
+
+    - name: Run final Agent review or release on Windows
+      id: gate_windows
+      if: ${{ (inputs.operation == 'review' || inputs.operation == 'release') && runner.os == 'Windows' }}
+      shell: powershell
+      env:
+        TAYAMA_ACTION_PATH: ${{ github.action_path }}
+        TAYAMA_OPERATION: ${{ inputs.operation }}
+        TAYAMA_BIN_DIR: ${{ steps.install_windows.outputs.bin_dir }}
+        TAYAMA_REPO_ROOT: ${{ inputs.repo-root }}
+        TAYAMA_GATE_RUN_ID: ${{ inputs.gate-run-id }}
+        TAYAMA_AGENT_RUNNER: ${{ inputs.agent-runner }}
+        TAYAMA_AGENT_RUNNER_ARGS: ${{ inputs.agent-runner-args }}
+        TAYAMA_AGENT_SKILL_FILE: ${{ inputs.agent-skill-file }}
+        TAYAMA_HARNESS_SKILL_FILE: ${{ inputs.harness-skill-file }}
+        TAYAMA_CURSOR_HOME: ${{ inputs.cursor-home }}
+        CURSOR_API_KEY: ${{ inputs.cursor-api-key }}
+        TAYAMA_AGENT_TIMEOUT_SECONDS: ${{ inputs.agent-timeout-seconds }}
+        TAYAMA_SIGNOFF_BY: ${{ inputs.signoff-by }}
+        TAYAMA_RELEASE_DRAFT_PATH: ${{ inputs.release-draft-path }}
+        TAYAMA_RELEASE_DRAFT_ROOT: ${{ inputs.release-draft-root }}
+        TAYAMA_ARTIFACT_NAME: ${{ inputs.artifact-name }}
+      run: node "$env:TAYAMA_ACTION_PATH/scripts/run-gate.js"
+
+    - name: Upload Tayama handoff and gate evidence
+      if: ${{ always() && inputs.operation == 'admission' && inputs.upload-artifact == 'true' && steps.handoff.outputs.artifact_ready == 'true' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ steps.handoff.outputs.artifact_name }}
+        path: |
+          ${{ steps.handoff.outputs.workflow_dir }}
+          ${{ steps.handoff.outputs.gate_run_dir }}
+        if-no-files-found: error
+        retention-days: ${{ steps.handoff.outputs.retention_days }}
+
+    - name: Upload final review or release evidence
+      if: ${{ always() && (inputs.operation == 'review' || inputs.operation == 'release') && inputs.upload-artifact == 'true' && (steps.gate_linux.outputs.artifact_ready == 'true' || steps.gate_windows.outputs.artifact_ready == 'true') }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ steps.gate_linux.outputs.artifact_name || steps.gate_windows.outputs.artifact_name }}
+        path: ${{ steps.gate_linux.outputs.run_dir || steps.gate_windows.outputs.run_dir }}
+        if-no-files-found: error
+        retention-days: ${{ inputs.retention-days }}
