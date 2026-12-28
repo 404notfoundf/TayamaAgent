@@ -1,0 +1,141 @@
+name: Tayama final Agent review
+
+on:
+  workflow_run:
+    workflows: [Tayama admission]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+  statuses: write
+
+concurrency:
+  group: tayama-review-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: true
+
+jobs:
+  final-review:
+    name: Final Agent gate
+    if: >-
+      ${{ github.event.workflow_run.event == 'pull_request' &&
+          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.head_repository.full_name == github.repository }}
+    environment: tayama-agent-review
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out exact reviewed commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download admission evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: tayama-admission-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: runs
+
+      - name: Install Cursor CLI
+        shell: bash
+        run: |
+          curl -fsSL https://cursor.com/install -o "$RUNNER_TEMP/cursor-install.sh"
+          bash "$RUNNER_TEMP/cursor-install.sh"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Ensure Harness staging directory is absent
+        if: ${{ vars.TAYAMA_HARNESS_REPOSITORY != '' && vars.TAYAMA_HARNESS_SKILL_PATH != '' }}
+        shell: bash
+        run: test ! -e "$GITHUB_WORKSPACE/.tayama-harness"
+
+      - name: Check out Harness reviewer Skill
+        if: ${{ vars.TAYAMA_HARNESS_REPOSITORY != '' && vars.TAYAMA_HARNESS_SKILL_PATH != '' }}
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.TAYAMA_HARNESS_REPOSITORY }}
+          ref: ${{ vars.TAYAMA_HARNESS_REF }}
+          path: .tayama-harness
+          sparse-checkout: ${{ vars.TAYAMA_HARNESS_SKILL_PATH }}
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Stage Harness reviewer Skill outside the repository
+        if: ${{ vars.TAYAMA_HARNESS_REPOSITORY != '' && vars.TAYAMA_HARNESS_SKILL_PATH != '' }}
+        shell: bash
+        env:
+          TAYAMA_HARNESS_SKILL_PATH: ${{ vars.TAYAMA_HARNESS_SKILL_PATH }}
+        run: |
+          source="$GITHUB_WORKSPACE/.tayama-harness/$TAYAMA_HARNESS_SKILL_PATH"
+          target="$RUNNER_TEMP/tayama-cursor-home/skills/expert-reviewer/SKILL.md"
+          test -f "$source"
+          mkdir -p "$(dirname "$target")"
+          cp "$source" "$target"
+          rm -rf "$GITHUB_WORKSPACE/.tayama-harness"
+
+      - name: Require Harness reviewer Skill
+        if: ${{ vars.TAYAMA_HARNESS_REPOSITORY == '' || vars.TAYAMA_HARNESS_SKILL_PATH == '' }}
+        shell: bash
+        run: |
+          echo "::error::Set TAYAMA_HARNESS_REPOSITORY and TAYAMA_HARNESS_SKILL_PATH before enabling final Agent review."
+          exit 1
+
+      - name: Run final Agent gate
+        id: tayama
+        uses: <owner>/<repository>/.github/actions/tayama-ci@v0.1.3
+        with:
+          operation: review
+          version: "0.1.3"
+          repo-root: .
+          gate-run-id: ""
+          agent-runner: cursor
+          cursor-home: ${{ runner.temp }}/tayama-cursor-home
+          cursor-api-key: ${{ secrets.CURSOR_API_KEY }}
+          agent-timeout-seconds: "600"
+          artifact-name: tayama-review-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: ${{ vars.TAYAMA_ARTIFACT_RETENTION_DAYS || '30' }}
+
+      - name: Publish final Agent result
+        if: ${{ always() }}
+        uses: actions/github-script@v7
+        env:
+          TARGET_SHA: ${{ github.event.workflow_run.head_sha }}
+          GATE_STATUS: ${{ steps.tayama.outputs.gate-status }}
+          GATE_RUN_ID: ${{ steps.tayama.outputs.gate-run-id }}
+        with:
+          script: |
+            const status = String(process.env.GATE_STATUS || "").trim();
+            const state = status === "PASS" || status === "SKIPPED" ? "success" : "failure";
+            const description = `Tayama final Agent gate: ${status || "NOT_RUN"}`.slice(0, 140);
+            const targetUrl = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`;
+            await github.rest.repos.createCommitStatus({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              sha: process.env.TARGET_SHA,
+              state,
+              context: "tayama/gate",
+              description,
+              target_url: targetUrl,
+            });
+
+      - name: Publish final Agent summary
+        if: ${{ always() }}
+        env:
+          GATE_RUN_ID: ${{ steps.tayama.outputs.gate-run-id }}
+          GATE_STATUS: ${{ steps.tayama.outputs.gate-status }}
+          REVIEW_OUTCOME: ${{ steps.tayama.outputs.review-outcome }}
+          ARTIFACT_NAME: ${{ steps.tayama.outputs.artifact-name }}
+        run: |
+          {
+            echo "## Tayama final Agent gate"
+            echo ""
+            echo "- Gate run: ${GATE_RUN_ID}"
+            echo "- Status: ${GATE_STATUS}"
+            echo "- Review outcome: ${REVIEW_OUTCOME}"
+            echo "- Evidence artifact: ${ARTIFACT_NAME}"
+            echo ""
+            echo "This result is the final admission check. Release still requires a separate protected workflow, actual harness-quality evidence, and explicit human signoff."
+          } >> "$GITHUB_STEP_SUMMARY"

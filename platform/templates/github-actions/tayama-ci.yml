@@ -1,0 +1,58 @@
+name: Tayama admission
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tayama-${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  admission:
+    name: Admission ready for Agent review
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Start Tayama CI admission
+        id: tayama
+        uses: <owner>/<repository>/.github/actions/tayama-ci@v0.1.3
+        with:
+          operation: admission
+          version: "0.1.3"
+          repo-root: .
+          task: ${{ github.event.pull_request.title }}
+          reference: ${{ github.event.pull_request.number }}
+          baseline: origin/${{ github.event.pull_request.base.ref }}
+          timeout-seconds: 900
+          artifact-name: tayama-admission-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: ${{ vars.TAYAMA_ARTIFACT_RETENTION_DAYS || '30' }}
+
+      - name: Publish admission summary
+        env:
+          GATE_RUN_ID: ${{ steps.tayama.outputs.gate-run-id }}
+          GATE_STATUS: ${{ steps.tayama.outputs.gate-status }}
+          READY_FOR_AGENT: ${{ steps.tayama.outputs.ready-for-agent }}
+          WORKFLOW_ID: ${{ steps.tayama.outputs.workflow-id }}
+          ARTIFACT_NAME: ${{ steps.tayama.outputs.artifact-name }}
+        run: |
+          {
+            echo "## Tayama admission"
+            echo ""
+            echo "- Workflow: ${WORKFLOW_ID}"
+            echo "- Gate run: ${GATE_RUN_ID}"
+            echo "- Gate status: ${GATE_STATUS}"
+            echo "- Ready for Agent review: ${READY_FOR_AGENT}"
+            echo "- Evidence artifact: ${ARTIFACT_NAME}"
+            echo ""
+            echo "The protected final Agent review workflow consumes this artifact. This workflow does not authorize release."
+          } >> "$GITHUB_STEP_SUMMARY"

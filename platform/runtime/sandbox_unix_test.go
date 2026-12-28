@@ -1,0 +1,58 @@
+package runtime
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestUnixSandboxArgumentsUsePrivateRootAndCreateTempDirectories(t *testing.T) {
+	workspace := "/home/alice/project"
+	arguments := unixSandboxArguments(workspace, unixSandboxTempRoot, []string{"/usr", "/lib"})
+
+	for index := 0; index+2 < len(arguments); index++ {
+		if arguments[index] == "--ro-bind" && arguments[index+1] == "/" && arguments[index+2] == "/" {
+			t.Fatal("sandbox must not bind the host root filesystem")
+		}
+	}
+	for _, expected := range []string{
+		unixSandboxTempRoot + "/home",
+		unixSandboxTempRoot + "/tmp",
+		unixSandboxTempRoot + "/go-cache",
+	} {
+		if !slices.Contains(arguments, expected) {
+			t.Fatalf("sandbox does not create %s: %v", expected, arguments)
+		}
+	}
+	if !slices.Contains(arguments, workspace) {
+		t.Fatalf("sandbox does not bind the isolated workspace: %v", arguments)
+	}
+}
+
+func TestUnixSandboxArgumentsRejectUncleanReadRoots(t *testing.T) {
+	arguments := unixSandboxArguments("/workspace", unixSandboxTempRoot, []string{"/", "/usr/../var"})
+	for index := 0; index+2 < len(arguments); index++ {
+		if arguments[index] == "--ro-bind" && arguments[index+1] != "/etc/ld.so.cache" &&
+			arguments[index+1] != "/etc/passwd" && arguments[index+1] != "/etc/group" &&
+			arguments[index+1] != "/etc/alternatives" {
+			t.Fatalf("unsafe read root was mounted: %v", arguments[index:index+3])
+		}
+	}
+}
+
+func TestPrependSandboxPathKeepsExistingPath(t *testing.T) {
+	tool := filepath.Join(t.TempDir(), "tool")
+	environment := prependSandboxPath([]string{"PATH=existing"}, []string{tool})
+	got := ""
+	for _, item := range environment {
+		if name, value, found := strings.Cut(item, "="); found && strings.EqualFold(name, "PATH") {
+			got = value
+		}
+	}
+	want := tool + string(os.PathListSeparator) + "existing"
+	if got != want {
+		t.Fatalf("sandbox PATH is %q, want %q", got, want)
+	}
+}

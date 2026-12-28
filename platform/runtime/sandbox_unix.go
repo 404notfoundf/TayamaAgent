@@ -1,0 +1,148 @@
+//go:build !windows
+
+package runtime
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	goruntime "runtime"
+	"strings"
+	"time"
+)
+
+var unixSandboxReadRoots = []string{
+	"/bin",
+	"/sbin",
+	"/lib",
+	"/lib32",
+	"/lib64",
+	"/usr/bin",
+	"/usr/sbin",
+	"/usr/lib",
+	"/usr/lib32",
+	"/usr/lib64",
+	"/usr/libexec",
+	"/usr/include",
+	"/usr/share",
+	"/usr/local/bin",
+	"/usr/local/lib",
+	"/usr/local/libexec",
+	"/usr/local/include",
+	"/usr/local/share",
+}
+
+func runIsolatedCommand(command, cwd string, timeout float64) CommandResult {
+	if goruntime.GOOS == "darwin" {
+		return isolationUnavailable(fmt.Errorf("macOS 尚未提供受支持的 Gate 隔离执行器"))
+	}
+	workspace, err := filepath.Abs(cwd)
+	if err != nil {
+		return isolationUnavailable(fmt.Errorf("无法定位门禁副本：%w", err))
+	}
+	readRoots, err := unixSandboxReadRootsForCommand(command, workspace)
+	if err != nil {
+		return isolationUnavailable(err)
+	}
+	bubblewrap, err := exec.LookPath("bwrap")
+	if err != nil {
+		return isolationUnavailable(fmt.Errorf("缺少 bubblewrap（bwrap）"))
+	}
+	arguments := unixSandboxArguments(workspace, unixSandboxTempRoot, readRoots)
+	arguments[len(arguments)-1] = command
+	ctx, cancel := context.WithTimeout(
+		context.Background(), time.Duration(timeout*float64(time.Second)),
+	)
+	defer cancel()
+	process := CommandContext(ctx, bubblewrap, arguments...)
+	process.Dir = workspace
+	process.Env = sandboxEnvironment(os.Environ(), unixSandboxTempRoot)
+	output := NewTailBuffer(maxCommandOutputBytes)
+	process.Stdout = output
+	process.Stderr = output
+	if err := process.Start(); err != nil {
+		return isolationUnavailable(err)
+	}
+	waitErr := process.Wait()
+	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
+	return commandResult(command, timeout, waitErr, output.String(), timedOut)
+}
+
+func unixSandboxReadRootsForCommand(command, workspace string) ([]string, error) {
+	roots := []string{}
+	seen := map[string]bool{}
+	for _, root := range unixSandboxReadRoots {
+		if info, err := os.Stat(root); err == nil && info.IsDir() {
+			roots = append(roots, root)
+			seen[root] = true
+		}
+	}
+	token := commandToken(command)
+	if token == "" || builtins[strings.ToLower(token)] {
+		return roots, nil
+	}
+	executable, err := exec.LookPath(token)
+	if err != nil {
+		return roots, nil
+	}
+	executable, err = filepath.Abs(executable)
+	if err != nil {
+		return nil, fmt.Errorf("无法定位命令工具：%w", err)
+	}
+	if resolved, resolveErr := filepath.EvalSymlinks(executable); resolveErr == nil {
+		executable = resolved
+	}
+	if within(workspace, executable) || unixPathCovered(executable, roots) {
+		return roots, nil
+	}
+	root := unixExecutableRoot(executable)
+	if unixBroadReadRoot(root) {
+		return nil, fmt.Errorf("命令工具位于无法安全授权的目录：%s", executable)
+	}
+	if !seen[root] {
+		roots = append(roots, root)
+	}
+	return roots, nil
+}
+
+func unixPathCovered(target string, roots []string) bool {
+	for _, root := range roots {
+		if within(root, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func unixExecutableRoot(executable string) string {
+	root := filepath.Dir(executable)
+	for directory := root; directory != filepath.Dir(directory); directory = filepath.Dir(directory) {
+		switch filepath.Base(directory) {
+		case "bin", "sbin", "shims":
+			return filepath.Clean(filepath.Dir(directory))
+		}
+		if directory == filepath.Dir(root) {
+			break
+		}
+	}
+	return filepath.Clean(root)
+}
+
+func unixBroadReadRoot(root string) bool {
+	switch filepath.Clean(root) {
+	case "/", "/home", "/Users", "/root", "/opt", "/var", "/run",
+		"/mnt", "/media", "/srv", "/tmp", "/etc", "/proc", "/sys", "/dev",
+		"/usr", "/usr/local":
+		return true
+	default:
+		return false
+	}
+}
+
+func isolationUnavailable(err error) CommandResult {
+	message := "当前平台无法提供隔离执行：" + err.Error()
+	return CommandResult{NotStarted: message, Output: message + "\n"}
+}

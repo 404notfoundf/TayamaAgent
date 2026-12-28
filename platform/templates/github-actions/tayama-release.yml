@@ -1,0 +1,170 @@
+name: Tayama business release
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: Exact full commit SHA that passed admission
+        required: true
+        type: string
+      admission_run_id:
+        description: Exact Gate admission run ID
+        required: true
+        type: string
+      evidence_run_id:
+        description: GitHub Actions run that owns the final review artifact
+        required: true
+        type: string
+      evidence_artifact:
+        description: Final review evidence artifact name
+        required: true
+        type: string
+      release_draft_run_id:
+        description: GitHub Actions run that owns the release-draft artifact
+        required: true
+        type: string
+      release_draft_artifact:
+        description: Artifact containing the actual harness-quality release-draft.json
+        required: true
+        type: string
+      release_tag:
+        description: Git tag to create for the approved release
+        required: true
+        type: string
+      release_title:
+        description: GitHub Release title
+        required: true
+        type: string
+      signoff_by:
+        description: Human who approves this exact release
+        required: true
+        type: string
+      release_draft_path:
+        description: File name inside the release-draft artifact
+        required: false
+        type: string
+        default: release-draft.json
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: tayama-release-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Protected business release
+    environment: tayama-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out exact release commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate exact commit
+        shell: bash
+        env:
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+        run: |
+          [[ "$COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "::error::commit_sha must be a full lowercase commit SHA"
+            exit 1
+          }
+          test "$(git rev-parse HEAD)" = "$COMMIT_SHA"
+
+      - name: Download final review evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.evidence_artifact }}
+          run-id: ${{ inputs.evidence_run_id }}
+          github-token: ${{ github.token }}
+          path: runs/${{ inputs.admission_run_id }}
+
+      - name: Download release draft
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.release_draft_artifact }}
+          run-id: ${{ inputs.release_draft_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/tayama-release-draft
+
+      - name: Ensure Harness staging directory is absent
+        if: ${{ vars.TAYAMA_HARNESS_REPOSITORY != '' && vars.TAYAMA_HARNESS_QUALITY_SKILL_PATH != '' }}
+        shell: bash
+        run: test ! -e "$GITHUB_WORKSPACE/.tayama-harness"
+
+      - name: Check out Harness quality Skill
+        if: ${{ vars.TAYAMA_HARNESS_REPOSITORY != '' && vars.TAYAMA_HARNESS_QUALITY_SKILL_PATH != '' }}
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.TAYAMA_HARNESS_REPOSITORY }}
+          ref: ${{ vars.TAYAMA_HARNESS_REF }}
+          path: .tayama-harness
+          sparse-checkout: ${{ vars.TAYAMA_HARNESS_QUALITY_SKILL_PATH }}
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Stage Harness quality Skill outside the repository
+        if: ${{ vars.TAYAMA_HARNESS_REPOSITORY != '' && vars.TAYAMA_HARNESS_QUALITY_SKILL_PATH != '' }}
+        shell: bash
+        env:
+          TAYAMA_HARNESS_QUALITY_SKILL_PATH: ${{ vars.TAYAMA_HARNESS_QUALITY_SKILL_PATH }}
+        run: |
+          source="$GITHUB_WORKSPACE/.tayama-harness/$TAYAMA_HARNESS_QUALITY_SKILL_PATH"
+          target="$RUNNER_TEMP/tayama-quality-home/skills/harness-quality/SKILL.md"
+          test -f "$source"
+          mkdir -p "$(dirname "$target")"
+          cp "$source" "$target"
+          rm -rf "$GITHUB_WORKSPACE/.tayama-harness"
+
+      - name: Require Harness quality Skill
+        if: ${{ vars.TAYAMA_HARNESS_REPOSITORY == '' || vars.TAYAMA_HARNESS_QUALITY_SKILL_PATH == '' }}
+        shell: bash
+        run: |
+          echo "::error::Set TAYAMA_HARNESS_REPOSITORY and TAYAMA_HARNESS_QUALITY_SKILL_PATH before releasing."
+          exit 1
+
+      - name: Run final release gate
+        id: tayama
+        uses: <owner>/<repository>/.github/actions/tayama-ci@v0.1.3
+        with:
+          operation: release
+          version: "0.1.3"
+          repo-root: .
+          gate-run-id: ${{ inputs.admission_run_id }}
+          cursor-home: ${{ runner.temp }}/tayama-quality-home
+          signoff-by: ${{ inputs.signoff_by }}
+          release-draft-path: ${{ runner.temp }}/tayama-release-draft/${{ inputs.release_draft_path }}
+          release-draft-root: ${{ runner.temp }}/tayama-release-draft
+          artifact-name: tayama-release-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Create approved GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TITLE: ${{ inputs.release_title }}
+          GATE_RUN_ID: ${{ steps.tayama.outputs.gate-run-id }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || {
+            echo "::error::release_tag format is invalid"
+            exit 1
+          }
+          gh release create "$RELEASE_TAG" \
+            --target "$COMMIT_SHA" \
+            --title "$RELEASE_TITLE" \
+            --generate-notes
+          {
+            echo "## Tayama business release"
+            echo ""
+            echo "- Commit: ${COMMIT_SHA}"
+            echo "- Release tag: ${RELEASE_TAG}"
+            echo "- Gate release run: ${GATE_RUN_ID}"
+          } >> "$GITHUB_STEP_SUMMARY"
