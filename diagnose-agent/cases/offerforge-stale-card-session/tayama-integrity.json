@@ -1,0 +1,14 @@
+{
+    "schema_version":  1,
+    "algorithm":  "sha256",
+    "created_at":  "2026-12-25T09:44:19+08:00",
+    "files":  {
+                  "analysis.json":  "6d474113d09248fa430de0807c8fcc1b8eeaefbb5545001bd6e0fc8560f51b3c",
+                  "case.yml":  "93b4cace32bde63ef2f562f9da4e684b3d185f06029799d2f24366cb5cf55d4e",
+                  "grade.json":  "aba195915fe0bd53990ea20d3fa8245746a15bdd19567b519fa8e2c34ae899d8",
+                  "origin.json":  "b216ba9e0bb5bb48ab129f623514fd1601bddd58837cd406f39f0e85858948ed",
+                  "repo/recorded/change.diff":  "00d856cf19ae773a63a008a8c459ff268b7b50ffc2f327fe49df08f337682946",
+                  "repo/recorded/failure.log":  "dce6d14b2c9fef4b26b07f848262ea42cba1a1757e2cb4dc357032d47395ad50",
+                  "repo/web/app.js":  "d35decdb34133e3ba6ee5ca69b87b29ce9eded31566e693a5657ec290ed4d870"
+              }
+}

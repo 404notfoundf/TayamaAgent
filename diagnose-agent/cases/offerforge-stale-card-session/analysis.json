@@ -1,0 +1,25 @@
+{
+  "root_cause": {
+    "summary": "恢复旧版 Markdown 后题号发生删除或改变，但本地保存的卡片会话仍保留旧 ID，cardQuestion 因而取不到题目并触发 TypeError。",
+    "confidence": "likely",
+    "evidence_refs": [
+      "evidence/log-1.txt",
+      "evidence/log-2.txt"
+    ]
+  },
+  "candidates": [
+    {
+      "id": "C1",
+      "verdict": "rejected",
+      "reason": "TypeError 只是无效题号进入渲染后的表层症状；代码没有处理加载后被删除的会话题号，不能把泛化的运行时错误当作根因。"
+    }
+  ],
+  "suggestion": {
+    "summary": "在题库加载后过滤当前 byId 中不存在的会话题号；没有剩余题时结束或清除旧会话。",
+    "verify_command": "加载包含已删除旧题号的保存会话并确认页面不再进入空白卡片"
+  },
+  "uncovered_risks": [
+    "当前 Case 固定历史页面状态，不启动浏览器执行完整渲染。"
+  ],
+  "harness_calls": [{"name":"diagnosing-bugs","version":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","artifact":"按 diagnosing-bugs 完成红绿反馈循环：复现失败、核对证据、确定同一命令复验。"}]
+}

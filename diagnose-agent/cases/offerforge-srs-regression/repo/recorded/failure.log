@@ -1,0 +1,81 @@
+
+> offerforge@1.0.0 test
+> vitest run
+
+
+ RUN  v3.2.7 C:/Users/18236/AppData/Local/Temp/TayamaOfferForgeValidation-20261224-1
+
+ ❯ tests/core.test.ts (36 tests | 1 failed) 360ms
+   ✓ workspace settings and local storage > clones IDB fallback values and supports deletion and clearing 4ms
+   ✓ workspace settings and local storage > stores credentials per session when requested and removes stale session copies 2ms
+   ✓ workspace settings and local storage > normalizes partial manifests and probes the legacy paths in order 2ms
+   ✓ multi-directory knowledge library > derives legacy roots and honors exact, nearest-parent, root, and smart default rules 2ms
+   ✓ multi-directory knowledge library > builds a sorted multilingual tree and updates file kinds after content is known 19ms
+   ✓ multi-directory knowledge library > splits note sections and answer blocks while preserving fenced code and resolving Markdown links 8ms
+   ✓ multi-directory knowledge library > keeps duplicate anchors distinct, rebases posts, and confines review and activity counts 9ms
+   ✓ multi-directory knowledge library > routes Track B dedupe matches back to the secondary bank and its relative link 6ms
+   ✓ multi-directory knowledge library > uses one cache read per revision, isolates scope, and reopens an offline-cached folder 7ms
+   ✓ legacy Markdown, project, and study ports > parses the full demo library and cross-references posts 4ms
+   × legacy Markdown, project, and study ports > schedules reviewed cards and offers imported pending cards separately 12ms
+     → expected { isNew: false, level: +0, …(3) } to match object { level: 2, interval: 4, …(1) }
+(2 matching properties omitted from actual)
+   ✓ legacy Markdown, project, and study ports > renders project layers, exams, galleries and configured page URLs 3ms
+   ✓ legacy Markdown, project, and study ports > builds a DiaryLens-ready digest and calendar signal 3ms
+   ✓ review operation replay > preserves mixed newlines and BOM, supports idempotent append and undo 1ms
+   ✓ review operation replay > retains newer remote status when replaying an older review 1ms
+   ✓ browser-direct LLM > extracts fenced JSON, retries malformed output, and accounts for token use 8ms
+   ✓ browser-direct LLM > normalizes grading by point index and disables JSON mode for knowledge lists 3ms
+   ✓ moving questions to the trash > cuts one block, unlinks it from posts, and keeps BOM, CRLF and the rest of the library intact 3ms
+   ✓ moving questions to the trash > appends a restorable entry and keeps the trash folder out of the library 1ms
+   ✓ moving questions to the trash > restores a deleted question to its section, relinks posts, and empties the trash entry 6ms
+   ✓ moving questions to the trash > renumbers a restored question whose ID was reused and falls back to the end of the file 1ms
+   ✓ Track B import and project profiles > normalizes Stage 1 output and generates selected drafts five at a time 5ms
+   ✓ Track B import and project profiles > updates frequency once, deduplicates variants, inserts within the target chain, and preserves BOM and line endings 4ms
+   ✓ Track B import and project profiles > creates a new section and retains a custom knowledge link in otherwise empty files 1ms
+   ✓ Track B import and project profiles > parses pasted profiles and prefers evidence-backed technology 3ms
+   ✓ Track B import and project profiles > samples only approved repository paths, truncates files, and uses separate credentials 15ms
+   ✓ cross-device data merges > merges diary dates, daily refs, task IDs, and weekly reports without duplicates 3ms
+   ✓ cross-device data merges > chooses the latest event for a shared identity and unions its question IDs 0ms
+   ✓ storage adapters > encodes Unicode paths and preserves BOM with chunked Base64 14ms
+   ✓ storage adapters > detects GitHub legacy layout and replays review operations after a conflict 9ms
+   ✓ storage adapters > reads large files from blobs and updates a branch without force 174ms
+   ✓ storage adapters > lists GitHub Markdown from one recursive request per workspace load 2ms
+   ✓ storage adapters > initializes a workspace idempotently and leaves existing files intact 7ms
+   ✓ storage adapters > loads private project documents and emits token-free asset URLs 4ms
+   ✓ storage adapters > calls the companion with scoped query strings, write header, and expected digest 4ms
+   ✓ storage adapters > persists demo imports, reviews, profiles, diary, and project docs across instances 6ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/core.test.ts > legacy Markdown, project, and study ports > schedules reviewed cards and offers imported pending cards separately
+AssertionError: expected { isNew: false, level: +0, …(3) } to match object { level: 2, interval: 4, …(1) }
+(2 matching properties omitted from actual)
+
+- Expected
++ Received
+
+  {
+-   "due": "2026-12-01",
+-   "interval": 4,
+-   "level": 2,
++   "due": "2026-11-28",
++   "interval": 1,
++   "level": 0,
+  }
+
+ ❯ tests/core.test.ts:260:40
+    258|   it("schedules reviewed cards and offers imported pending cards separ…
+    259|     const question = lib.byId.get(qid)!;
+    260|     expect(schedule(question.reviews)).toMatchObject({ level: 2, inter…
+       |                                        ^
+    261|     expect(addDays("2024-02-28", 1)).toBe("2024-02-29");
+    262|     const deck = buildDeck(lib.questions, date);
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 35 passed (36)
+   Start at  15:48:46
+   Duration  1.82s (transform 458ms, setup 0ms, collect 934ms, tests 360ms, environment 0ms, prepare 210ms)
+

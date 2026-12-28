@@ -1,0 +1,756 @@
+package diagnose
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	contracts "tayamaagent.local/platform/contracts"
+	"tayamaagent.local/platform/harness"
+	agentruntime "tayamaagent.local/platform/runtime"
+)
+
+var (
+	confidenceValues = map[string]bool{"confirmed": true, "likely": true, "unverified": true}
+	verdictValues    = map[string]bool{"confirmed": true, "corrected": true, "rejected": true}
+	diagnoseHarness  = []string{"diagnosing-bugs", "performance-toolkit", "research"}
+)
+
+func harnessRequirements(symptom, command string, texts []string, timedOut bool) []string {
+	required := []string{"diagnosing-bugs"}
+	haystack := strings.ToLower(strings.Join(append([]string{symptom, command}, texts...), "\n"))
+	performance := timedOut
+	for _, keyword := range []string{
+		"timeout", "timed out", "超时", "oom", "out of memory", "内存不足",
+		"cpu", "high latency", "latency", "高延迟", "延迟", "performance", "性能", "slow", "太慢",
+	} {
+		if strings.Contains(haystack, keyword) {
+			performance = true
+			break
+		}
+	}
+	if performance {
+		required = append(required, "performance-toolkit")
+	}
+	return required
+}
+
+func repoRoot(explicit string) (string, error) {
+	root, err := agentruntime.BusinessRepoRoot(explicit)
+	if err != nil {
+		return "", err
+	}
+	top, ok, err := agentruntime.Toplevel(root)
+	if err != nil {
+		return "", err
+	}
+	if ok {
+		return top, nil
+	}
+	return root, nil
+}
+
+func state(repo string) (string, bool) {
+	value, err := agentruntime.Fingerprint(repo, "HEAD")
+	return value, err == nil
+}
+
+func copyMap(source map[string]any) map[string]any {
+	result := make(map[string]any, len(source))
+	for key, value := range source {
+		result[key] = value
+	}
+	return result
+}
+
+func object(value any) map[string]any {
+	if item, ok := value.(map[string]any); ok {
+		return item
+	}
+	return map[string]any{}
+}
+
+func finish(record agentruntime.RunRecord, result map[string]any) (map[string]any, error) {
+	base := map[string]any{
+		"run_id": record.Identifier(), "symptom": "", "evidence_refs": []any{}, "warnings": []any{},
+	}
+	input, err := record.Input()
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := result["harness"]; !ok {
+		result["harness"] = harness.Describe(
+			harnessRequirements(contracts.String(input, "symptom"), contracts.String(input, "command"), nil, false),
+			[]string{"research"},
+		)
+	}
+	base["symptom"] = input["symptom"]
+	for key, value := range result {
+		base[key] = value
+	}
+	return record.Finish(base, card(base))
+}
+
+func card(result map[string]any) string {
+	var body strings.Builder
+	fmt.Fprintf(&body, "# 诊断结果：%s\n\n", contracts.String(result, "status"))
+	fmt.Fprintf(&body, "- run_id：`%s`\n", contracts.String(result, "run_id"))
+	fmt.Fprintf(&body, "- 现象：%s\n", contracts.String(result, "symptom"))
+	loop := object(result["feedback_loop"])
+	reproduced := "否"
+	if contracts.Bool(loop, "reproduced") {
+		reproduced = "是"
+	}
+	exitCode := compactNone
+	if value, ok := loop["exit_code"]; ok && value != nil {
+		exitCode = fmt.Sprint(value)
+	}
+	fmt.Fprintf(&body, "- 已复现：%s（退出码 %s）\n\n", reproduced, exitCode)
+	body.WriteString("## 已采集证据\n\n")
+	refs := contracts.StringSlice(result["evidence_refs"])
+	if len(refs) == 0 {
+		body.WriteString("- 无\n")
+	}
+	for _, ref := range refs {
+		fmt.Fprintf(&body, "- `%s`\n", ref)
+	}
+	body.WriteString("\n## 候选原因\n\n")
+	candidates := contracts.Objects(result["candidates"])
+	if len(candidates) == 0 {
+		body.WriteString("- 无\n")
+	}
+	for _, item := range candidates {
+		reason := contracts.String(item, "reason")
+		suffix := ""
+		if reason != "" {
+			suffix = "（" + reason + "）"
+		}
+		fmt.Fprintf(&body, "- %s [%s] %s：`%s` → %s%s\n",
+			contracts.String(item, "id"), contracts.String(item, "rule"), contracts.String(item, "summary"),
+			contracts.String(item, "excerpt"), contracts.String(item, "verdict"), suffix)
+	}
+	cause := object(result["root_cause"])
+	summary := contracts.String(cause, "summary")
+	if summary == "" {
+		summary = unverifiedMsg
+	}
+	confidence := contracts.String(cause, "confidence")
+	if confidence == "" {
+		confidence = "unverified"
+	}
+	fmt.Fprintf(&body, "\n## 确认根因\n\n%s（%s）\n", summary, confidence)
+	suggestion := object(result["suggestion"])
+	body.WriteString("\n## 建议修改\n\n")
+	if value := contracts.String(suggestion, "summary"); value != "" {
+		body.WriteString(value + "\n")
+	} else {
+		body.WriteString("无\n")
+	}
+	if patch := contracts.String(result, "patch"); patch != "" {
+		fmt.Fprintf(&body, "\n补丁：`%s`，确认后才会应用。\n", patch)
+	}
+	info := object(result["harness"])
+	required := contracts.StringSlice(info["required"])
+	optional := contracts.StringSlice(info["optional"])
+	body.WriteString("\n## Harness Skill\n\n")
+	fmt.Fprintf(&body, "- 必需：%s\n", strings.Join(required, "、"))
+	if len(optional) > 0 {
+		fmt.Fprintf(&body, "- 按需：%s\n", strings.Join(optional, "、"))
+	}
+	calls := contracts.Objects(result["harness_calls"])
+	if len(calls) == 0 {
+		body.WriteString("- 已调用：待模型提交\n")
+	} else {
+		names := make([]string, 0, len(calls))
+		for _, call := range calls {
+			names = append(names, contracts.String(call, "name"))
+		}
+		fmt.Fprintf(&body, "- 已调用：%s\n", strings.Join(names, "、"))
+	}
+	verify := contracts.String(suggestion, "verify_command")
+	if verify == "" {
+		verify = "无"
+	}
+	fmt.Fprintf(&body, "\n## 复验命令\n\n`%s`\n\n## 未覆盖风险\n\n", verify)
+	risks := append(contracts.StringSlice(result["uncovered_risks"]), contracts.StringSlice(result["warnings"])...)
+	if len(risks) == 0 {
+		body.WriteString("- 无\n")
+	}
+	for _, risk := range risks {
+		fmt.Fprintf(&body, "- %s\n", risk)
+	}
+	return body.String()
+}
+
+func Start(symptom, command string, logs []string, explicitRepo, previous string, timeout float64) (map[string]any, error) {
+	return StartWithConfirmation(symptom, command, logs, explicitRepo, previous, timeout, false)
+}
+
+// StartWithConfirmation records whether the user explicitly allowed the failure command to run.
+func StartWithConfirmation(symptom, command string, logs []string, explicitRepo, previous string, timeout float64, commandConfirmed bool) (map[string]any, error) {
+	return startWithConfirmation(symptom, command, logs, explicitRepo, previous, timeout, commandConfirmed, true)
+}
+
+func startWithConfirmation(
+	symptom, command string,
+	logs []string,
+	explicitRepo, previous string,
+	timeout float64,
+	commandConfirmed bool,
+	bindWorkflow bool,
+) (map[string]any, error) {
+	repo, err := repoRoot(explicitRepo)
+	if err != nil {
+		return nil, err
+	}
+	payload := map[string]any{
+		"mode": nil, "prev_run_id": nil,
+		"symptom": symptom, "command": nil, "command_confirmed": commandConfirmed, "log_paths": logs,
+	}
+	if command != "" {
+		payload["command"] = command
+	}
+	if previous != "" {
+		payload["prev_run_id"] = previous
+	}
+	var record *agentruntime.Run
+	if bindWorkflow {
+		record, err = agentruntime.CreateRun(repo, "diagnose", payload)
+	} else {
+		record, err = agentruntime.CreateRunWithoutWorkflow(repo, "diagnose", payload)
+	}
+	if err != nil {
+		return nil, err
+	}
+	problem := ""
+	if strings.TrimSpace(symptom) == "" {
+		problem = "缺少失败现象"
+	} else if command == "" && len(logs) == 0 {
+		problem = "缺少失败命令和日志"
+	}
+	if problem != "" {
+		_ = record.Trace("validate_input", "NOT_RUN", agentruntime.TraceOptions{Detail: problem})
+		return finish(record, map[string]any{
+			"status": "NOT_RUN", "reason": problem, "warnings": []string{problem}, "human_action": "provide_input",
+		})
+	}
+
+	before, beforeOK := state(repo)
+	texts := []textEntry{}
+	warnings := []string{}
+	var done *agentruntime.CommandResult
+	if command != "" {
+		confirmationStatus := "NOT_RUN"
+		confirmationDetail := "用户未确认，不执行诊断命令"
+		if commandConfirmed {
+			confirmationStatus = "confirmed"
+			confirmationDetail = "用户已确认执行诊断命令"
+		}
+		if err := record.Trace("command_confirmation", confirmationStatus, agentruntime.TraceOptions{
+			Tool: "user", Detail: confirmationDetail,
+		}); err != nil {
+			return nil, err
+		}
+		if commandConfirmed {
+			result, ref, err := rerun(repo, record, command, timeout)
+			if err != nil {
+				return nil, err
+			}
+			done = &result
+			texts = append(texts, textEntry{Ref: ref, Text: result.Output})
+			after, afterOK := state(repo)
+			if beforeOK && afterOK && before != after {
+				warnings = append(warnings, "重跑命令改动了业务文件，请检查该命令的副作用")
+			}
+		} else {
+			warnings = append(warnings, "失败命令尚未确认，本次未执行")
+		}
+	}
+	logTexts, notes, err := copyLogs(repo, record, logs)
+	if err != nil {
+		return nil, err
+	}
+	texts = append(texts, logTexts...)
+	warnings = append(warnings, notes...)
+	if len(texts) == 0 {
+		reason := "日志都读取失败"
+		action := "provide_input"
+		if command != "" && !commandConfirmed {
+			reason = "执行失败命令需要用户确认"
+			action = "confirm_command"
+		}
+		return finish(record, map[string]any{
+			"status": "NOT_RUN", "reason": reason, "warnings": warnings, "human_action": action,
+		})
+	}
+	reproduced := false
+	if done != nil && !done.TimedOut {
+		reproduced = done.ExitCode == nil || *done.ExitCode != 0
+	}
+	var exitValue any
+	if done != nil && done.ExitCode != nil {
+		exitValue = *done.ExitCode
+	}
+	loop := map[string]any{
+		"command": nil, "reproduced": reproduced, "exit_code": exitValue,
+		"timed_out": done != nil && done.TimedOut, "has_log": len(logTexts) > 0,
+		"command_confirmed": commandConfirmed, "command_executed": done != nil,
+	}
+	if command != "" {
+		loop["command"] = command
+	}
+	evidence := make([]string, 0, len(texts))
+	textBodies := make([]string, 0, len(texts))
+	for _, item := range texts {
+		evidence = append(evidence, item.Ref)
+		textBodies = append(textBodies, item.Text)
+	}
+	harnessInfo := harness.Describe(
+		harnessRequirements(symptom, command, textBodies, done != nil && done.TimedOut),
+		[]string{"research"},
+	)
+
+	if previous != "" && done != nil && done.ExitCode != nil && *done.ExitCode == 0 {
+		old := previousResult(repo, previous, command, &warnings)
+		if old != nil {
+			return finish(record, map[string]any{
+				"status": "PASS", "reason": previous + " 中失败的命令现已通过",
+				"feedback_loop": loop, "candidates": []any{}, "root_cause": old["root_cause"],
+				"evidence_refs": evidence, "warnings": warnings,
+				"suggestion": map[string]any{"summary": "修复已复验", "verify_command": command},
+				"harness":    harnessInfo,
+			})
+		}
+	}
+
+	places := locate(repo, texts)
+	sources, err := copySources(repo, record, places)
+	if err != nil {
+		return nil, err
+	}
+	changed, diffWarnings := recentDiff(repo, record)
+	warnings = append(warnings, diffWarnings...)
+	for _, item := range sources {
+		evidence = append(evidence, item.EvidenceRef)
+	}
+	for _, name := range configFiles {
+		if record.HasEvidence("evidence/config/" + name) {
+			evidence = append(evidence, "evidence/config/"+name)
+		}
+	}
+	if record.HasEvidence("evidence/recent.diff") {
+		evidence = append(evidence, "evidence/recent.diff")
+	}
+	if done != nil && !reproduced && !done.TimedOut {
+		warnings = append(warnings, "命令已通过，没有复现失败")
+	}
+	found, err := candidates(record, texts, done != nil && done.TimedOut, sources, changed)
+	if err != nil {
+		return nil, err
+	}
+	if err := record.Trace("model_review", "pending", agentruntime.TraceOptions{
+		Tool: "model", InputRef: "evidence/candidates.json",
+	}); err != nil {
+		return nil, err
+	}
+	return finish(record, map[string]any{
+		"status": "PARTIAL", "reason": "证据已采集，等待模型复核", "feedback_loop": loop,
+		"candidates": found, "root_cause": map[string]any{
+			"summary": unverifiedMsg, "confidence": "unverified", "evidence_refs": []any{},
+		},
+		"suggestion":      map[string]any{"summary": nil, "verify_command": loop["command"]},
+		"uncovered_risks": []any{}, "evidence_refs": evidence, "warnings": warnings,
+		"human_action": "submit_analysis", "harness": harnessInfo,
+	})
+}
+
+func previousResult(repo, previous, command string, warnings *[]string) map[string]any {
+	run, err := agentruntime.OpenRun(repo, previous)
+	if err != nil {
+		*warnings = append(*warnings, "无法与上次比较："+err.Error())
+		return nil
+	}
+	old, err := run.Result()
+	if err != nil {
+		*warnings = append(*warnings, "无法与上次比较："+err.Error())
+		return nil
+	}
+	loop := object(old["feedback_loop"])
+	oldCommand := contracts.String(loop, "command")
+	if oldCommand != command || !(contracts.Bool(loop, "reproduced") || contracts.Bool(loop, "timed_out")) {
+		*warnings = append(*warnings, previous+" 没有用同一命令复现过失败，本次通过不能证明已修复")
+		return nil
+	}
+	return old
+}
+
+type diagnosisEvidenceSupport struct {
+	FailureSignal bool
+	Location      bool
+	Candidate     bool
+}
+
+func evidenceBase(ref string) string {
+	ref = strings.TrimSpace(ref)
+	if index := strings.IndexByte(ref, '#'); index >= 0 {
+		ref = ref[:index]
+	}
+	ref = filepath.ToSlash(filepath.Clean(strings.TrimPrefix(ref, "./")))
+	if ref == "." {
+		return ""
+	}
+	return ref
+}
+
+func evidenceSet(values []string) map[string]bool {
+	result := map[string]bool{}
+	for _, value := range values {
+		if base := evidenceBase(value); base != "" {
+			result[base] = true
+		}
+	}
+	return result
+}
+
+func evidenceRefClass(ref string) string {
+	base := evidenceBase(ref)
+	switch {
+	case base == "evidence/command.log", base == "evidence/command.excerpt.log":
+		return "failure"
+	case strings.HasPrefix(base, "evidence/log-"):
+		return "failure"
+	case strings.HasPrefix(base, "evidence/source/"):
+		return "location"
+	case strings.HasPrefix(base, "evidence/config/"):
+		return "location"
+	default:
+		return ""
+	}
+}
+
+func diagnosisEvidence(refs []string, reviewed []map[string]any) diagnosisEvidenceSupport {
+	support := diagnosisEvidenceSupport{}
+	cause := map[string]bool{}
+	for _, ref := range refs {
+		base := evidenceBase(ref)
+		cause[base] = true
+		switch evidenceRefClass(ref) {
+		case "failure":
+			support.FailureSignal = true
+		case "location":
+			support.Location = true
+		}
+	}
+	for _, item := range reviewed {
+		verdict := contracts.String(item, "verdict")
+		if verdict != "confirmed" && verdict != "corrected" {
+			continue
+		}
+		if cause[evidenceBase(contracts.String(item, "evidence_ref"))] {
+			support.Candidate = true
+		}
+	}
+	return support
+}
+
+func Submit(runID string, analysis map[string]any, patchPath, explicitRepo string) (map[string]any, error) {
+	repo, err := repoRoot(explicitRepo)
+	if err != nil {
+		return nil, err
+	}
+	record, err := agentruntime.OpenRun(repo, runID)
+	if err != nil {
+		return nil, err
+	}
+	var result map[string]any
+	err = record.Update(func(update *agentruntime.RunUpdate) error {
+		var updateErr error
+		result, updateErr = submitUpdate(repo, update, analysis, patchPath)
+		return updateErr
+	})
+	return result, err
+}
+
+func submitUpdate(repo string, record *agentruntime.RunUpdate, analysis map[string]any, patchPath string) (map[string]any, error) {
+	old, err := record.Result()
+	if err != nil {
+		return nil, err
+	}
+	action := contracts.String(old, "human_action")
+	if contracts.String(old, "agent") != "diagnose" || (action != "submit_analysis" && action != "complete_analysis") {
+		return nil, contracts.Errorf("%s 不在等待复核的状态", record.Identifier())
+	}
+	if err := record.WriteJSONFile("evidence/analysis-submitted.json", analysis); err != nil {
+		return nil, err
+	}
+	errorsList := []string{}
+	loop := object(old["feedback_loop"])
+	oldHarness := object(old["harness"])
+	requiredHarness := contracts.StringSlice(oldHarness["required"])
+	if len(requiredHarness) == 0 {
+		requiredHarness = []string{"diagnosing-bugs"}
+		oldHarness = harness.Describe(requiredHarness, []string{"research"})
+	}
+	harnessCalls, harnessProblems, err := harness.Record(record, harness.Policy{
+		Agent: "diagnose", InputRef: "evidence/analysis-submitted.json",
+		Allowed: diagnoseHarness, Required: requiredHarness,
+	}, analysis)
+	if err != nil {
+		return nil, err
+	}
+	errorsList = append(errorsList, harnessProblems...)
+
+	section := func(name string) map[string]any {
+		value, ok := analysis[name].(map[string]any)
+		if !ok {
+			errorsList = append(errorsList, "缺少 "+name)
+			return map[string]any{}
+		}
+		return value
+	}
+	refs := func(value any, owner string) []string {
+		items, ok := value.([]any)
+		if !ok {
+			items = []any{}
+		}
+		result := []string{}
+		for _, ref := range items {
+			if record.HasEvidence(ref) {
+				if text, ok := ref.(string); ok {
+					result = append(result, text)
+				}
+			} else {
+				errorsList = append(errorsList, fmt.Sprintf("%s 引用的证据不存在：%v", owner, ref))
+			}
+		}
+		if len(items) == 0 {
+			errorsList = append(errorsList, owner+" 没有引用证据")
+		}
+		return result
+	}
+
+	cause := section("root_cause")
+	suggestion := section("suggestion")
+	confidence := contracts.String(cause, "confidence")
+	if !confidenceValues[confidence] {
+		errorsList = append(errorsList, "confidence 不正确："+fmt.Sprint(cause["confidence"]))
+		confidence = "unverified"
+	}
+	if contracts.String(cause, "summary") == "" {
+		errorsList = append(errorsList, "缺少 root_cause.summary")
+	}
+	causeRefs := []string{}
+	if confidence != "unverified" {
+		causeRefs = refs(cause["evidence_refs"], "root_cause")
+	}
+	collectedEvidence := evidenceSet(contracts.StringSlice(old["evidence_refs"]))
+	for _, ref := range causeRefs {
+		if !collectedEvidence[evidenceBase(ref)] {
+			errorsList = append(errorsList, "root_cause 引用了不属于本次采集证据的文件："+ref)
+		}
+	}
+	warnings := contracts.StringSlice(old["warnings"])
+	signal := contracts.Bool(loop, "reproduced") || contracts.Bool(loop, "timed_out") || contracts.Bool(loop, "has_log")
+	if confidence != "unverified" && !signal {
+		warnings = append(warnings, "没有复现也没有日志，根因已降为 unverified")
+		confidence = "unverified"
+	}
+	if confidence != "unverified" && !diagnosisEvidence(causeRefs, nil).FailureSignal {
+		warnings = append(warnings, "根因没有引用失败日志或失败命令输出，已降为 unverified")
+		confidence = "unverified"
+	}
+	verify := contracts.String(suggestion, "verify_command")
+	if verify == "" {
+		verify = contracts.String(loop, "command")
+	}
+
+	verdicts := map[string]map[string]any{}
+	for _, item := range contracts.Objects(analysis["candidates"]) {
+		verdicts[contracts.String(item, "id")] = item
+	}
+	reviewed := []map[string]any{}
+	for _, item := range contracts.Objects(old["candidates"]) {
+		given := verdicts[contracts.String(item, "id")]
+		if given == nil {
+			given = map[string]any{}
+		}
+		verdict := contracts.String(given, "verdict")
+		reason := contracts.String(given, "reason")
+		if !verdictValues[verdict] || reason == "" {
+			errorsList = append(errorsList, fmt.Sprintf("候选 %s 缺少 verdict 或 reason", contracts.String(item, "id")))
+		}
+		reviewedItem := copyMap(item)
+		if verdict == "" {
+			verdict = "pending"
+		}
+		reviewedItem["verdict"] = verdict
+		reviewedItem["reason"] = reason
+		reviewed = append(reviewed, reviewedItem)
+		if err := record.Trace("model_review", verdict, agentruntime.TraceOptions{
+			Tool: "model", InputRef: contracts.String(item, "evidence_ref"),
+			OutputRef: "evidence/analysis-submitted.json",
+			Detail:    fmt.Sprintf("%s %s：%s", contracts.String(item, "id"), contracts.String(item, "rule"), reason),
+		}); err != nil {
+			return nil, err
+		}
+	}
+
+	support := diagnosisEvidence(causeRefs, reviewed)
+	if confidence == "confirmed" && (!support.Location || !support.Candidate) {
+		missing := []string{}
+		if !support.Location {
+			missing = append(missing, "源码或配置证据")
+		}
+		if !support.Candidate {
+			missing = append(missing, "已确认或修正的规则候选证据")
+		}
+		warnings = append(warnings, "confirmed 缺少"+strings.Join(missing, "、")+"，已降为 unverified")
+		confidence = "unverified"
+	}
+	if confidence != "unverified" && (contracts.String(suggestion, "summary") == "" || verify == "") {
+		errorsList = append(errorsList, "缺少 suggestion.summary 或 verify_command")
+	}
+
+	saved := any(nil)
+	if patchPath != "" {
+		data, err := os.ReadFile(patchPath)
+		if err != nil {
+			return nil, contracts.Errorf("无法读取补丁：%v", err)
+		}
+		data = []byte(contracts.RedactText(strings.ReplaceAll(string(data), "\r\n", "\n")))
+		if err := record.WriteFiles([]agentruntime.RunFile{{
+			Path: "patch.diff", Data: data, Mode: 0o644,
+		}}); err != nil {
+			return nil, contracts.Errorf("无法保存补丁：%v", err)
+		}
+		problem := applyPatch(repo, record, true)
+		status := "ok"
+		if problem != "" {
+			status = "failed"
+			errorsList = append(errorsList, "补丁无法应用："+problem)
+		} else {
+			saved = "patch.diff"
+		}
+		if err := record.Trace("check_patch", status, agentruntime.TraceOptions{
+			Tool: "git apply --check", OutputRef: "patch.diff", Detail: problem,
+		}); err != nil {
+			return nil, err
+		}
+	}
+
+	status, humanAction, reason := "", any(nil), ""
+	if len(errorsList) > 0 || confidence == "unverified" {
+		status, humanAction = "PARTIAL", "complete_analysis"
+		reason = strings.Join(errorsList, "；")
+		if reason == "" {
+			reason = "证据不足，根因待验证"
+		}
+	} else if saved != nil {
+		status, humanAction, reason = "NEEDS_HUMAN", "confirm_patch", "补丁待确认"
+	} else {
+		status, reason = "PASS", "根因已定位，没有需要应用的补丁"
+	}
+	rootSummary := contracts.String(cause, "summary")
+	if rootSummary == "" {
+		rootSummary = unverifiedMsg
+	}
+	if err := record.Trace("model_conclusion", confidence, agentruntime.TraceOptions{
+		Tool: "model", InputRef: "evidence/analysis-submitted.json", OutputRef: "result.json",
+		Detail: fmt.Sprintf("%s；失败信号=%t，定位证据=%t，候选支持=%t",
+			strings.Join(causeRefs, "、"), support.FailureSignal, support.Location, support.Candidate),
+	}); err != nil {
+		return nil, err
+	}
+	uncovered := analysis["uncovered_risks"]
+	if uncovered == nil {
+		uncovered = []any{}
+	}
+	evidenceRefs := append([]any{}, old["evidence_refs"].([]any)...)
+	if len(harnessCalls) > 0 {
+		evidenceRefs = append(evidenceRefs, "evidence/harness/calls.json")
+		for _, call := range harnessCalls {
+			evidenceRefs = append(evidenceRefs, contracts.String(call, "artifact_ref"))
+		}
+	}
+	return finish(record, map[string]any{
+		"status": status, "reason": reason, "feedback_loop": loop, "candidates": reviewed,
+		"model": contracts.ModelMetadata(analysis["model"]),
+		"root_cause": map[string]any{
+			"summary": rootSummary, "confidence": confidence, "evidence_refs": causeRefs,
+			"evidence_support": map[string]any{
+				"failure_signal": support.FailureSignal, "location": support.Location,
+				"candidate": support.Candidate,
+			},
+		},
+		"suggestion": map[string]any{
+			"summary": suggestion["summary"], "verify_command": verify,
+		},
+		"patch": saved, "uncovered_risks": uncovered,
+		"evidence_refs": evidenceRefs, "warnings": warnings, "human_action": humanAction,
+		"harness": oldHarness, "harness_calls": harnessCalls,
+	})
+}
+
+func applyPatch(repo string, record agentruntime.RunRecord, check bool) string {
+	args := []string{"apply", "--whitespace=nowarn"}
+	if check {
+		args = append(args, "--check")
+	}
+	args = append(args, filepath.Join(record.RunPath(), "patch.diff"))
+	result, err := agentruntime.Git(repo, args...)
+	if err != nil {
+		return err.Error()
+	}
+	if result.ExitCode == 0 {
+		return ""
+	}
+	if strings.TrimSpace(result.Stderr) != "" {
+		return strings.TrimSpace(result.Stderr)
+	}
+	return "git apply 失败"
+}
+
+func ResolvePatch(runID, decision, explicitRepo string) (map[string]any, error) {
+	repo, err := repoRoot(explicitRepo)
+	if err != nil {
+		return nil, err
+	}
+	record, err := agentruntime.OpenRun(repo, runID)
+	if err != nil {
+		return nil, err
+	}
+	var result map[string]any
+	err = record.Update(func(update *agentruntime.RunUpdate) error {
+		var updateErr error
+		result, updateErr = resolvePatchUpdate(repo, update, decision)
+		return updateErr
+	})
+	return result, err
+}
+
+func resolvePatchUpdate(repo string, record *agentruntime.RunUpdate, decision string) (map[string]any, error) {
+	old, err := record.Result()
+	if err != nil {
+		return nil, err
+	}
+	if contracts.String(old, "human_action") != "confirm_patch" {
+		return nil, contracts.Errorf("%s 没有待确认的补丁", record.Identifier())
+	}
+	if decision == "apply" {
+		if problem := applyPatch(repo, record, false); problem != "" {
+			return nil, contracts.Errorf("补丁应用失败，工作区未改动：%s", problem)
+		}
+	}
+	action := "rejected"
+	if decision == "apply" {
+		action = "applied"
+	}
+	if err := record.Trace("resolve_patch", action, agentruntime.TraceOptions{Tool: "user", InputRef: "patch.diff"}); err != nil {
+		return nil, err
+	}
+	result := copyMap(old)
+	delete(result, "ended_at")
+	result["human_action"] = action
+	return finish(record, result)
+}

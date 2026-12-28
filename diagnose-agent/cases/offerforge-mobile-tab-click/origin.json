@@ -1,0 +1,14 @@
+{
+  "repository": "OfferForge",
+  "revision": "3c0f884^",
+  "fix_revision": "3c0f884",
+  "incident": "移动端 onClick 的 data-tab 查询命中外层 main 容器。",
+  "artifacts": [
+    "repo/web/mobile/mobile.js",
+    "repo/recorded/failure.log",
+    "repo/recorded/change.diff"
+  ],
+  "method": "固定修复前源码和真实修改来源；错误结论由人工对照固化，不冒充历史模型 Trace。",
+  "recorded_at": "2026-12-24",
+  "synthetic": false
+}

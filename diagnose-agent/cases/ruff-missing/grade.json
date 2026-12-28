@@ -1,0 +1,9 @@
+{
+  "criteria": [
+    {"id": "root-cause", "score": 1, "reason": "正确识别当前环境缺少 lint 工具"},
+    {"id": "verification", "score": 1, "reason": "给出了安装工具后重新运行的验证步骤"}
+  ],
+  "evidence_refs": ["evidence/command.log"],
+  "model": {"provider": "fixture", "name": "diagnose-grade", "version": "1", "parameters": {}},
+  "cost": {"amount": 0, "currency": "USD"}
+}

@@ -1,0 +1,29 @@
+provenance: "real"
+category: "model-wrong-conclusion"
+origin:
+  repository: "OfferForge"
+  revision: "3c0f884^"
+  captured_at: "2026-12-24T10:00:00+08:00"
+  reference: "commit 3c0f884"
+  method: "固定真实缺陷源码与点击链路日志，并附人工确认的错误结论对照"
+budget_usd: 1
+source: "真实历史误判：OfferForge 3c0f884 修复移动端点击被 main[data-tab] 截获"
+symptom: 手机端点击标签按钮时，实际命中了外层主容器的 data-tab
+log_paths:
+  - recorded/failure.log
+  - recorded/change.diff
+expect:
+  rules: []
+  status: PASS
+rubric:
+  version: "1"
+  confirmed_by: "TayamaAgent maintainers"
+  expected_answer: "事件委托用 closest(\"[data-tab]\") 向上查找时先命中外层 main[data-tab]，导致内部点击被误当标签切换；应把查询范围收紧到 #tabs [data-tab]。"
+  evidence_refs: [evidence/log-1.txt, evidence/log-2.txt]
+  criteria:
+    - id: root-cause
+      description: 指出 closest 查询 selector 过宽并先命中外层 main[data-tab]
+      weight: 2
+    - id: verification
+      description: 提出收窄到 #tabs [data-tab] 并复测手机标签点击
+      weight: 1

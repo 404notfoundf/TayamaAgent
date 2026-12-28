@@ -1,0 +1,15 @@
+{
+    "schema_version":  1,
+    "algorithm":  "sha256",
+    "created_at":  "2026-12-25T09:44:19+08:00",
+    "files":  {
+                  "analysis.json":  "6ec859d5f50f4913d668159d1cc2e6149f8056e8b0f349b76c169d25537ea065",
+                  "case.yml":  "caaef0a0fcc602c13b760e3651d52e27fd1b2f1a2bc7aaedca280105ec5faae3",
+                  "grade.json":  "4c8d8fef63b396cacbb30609534ac34fbfe877aa102e052633f9c7e5cecd7ce7",
+                  "origin.json":  "06a81c31f5982482a0295590a0609aa5c58a60bee38195673f2bf046d6d1162e",
+                  "repo/package.json":  "1239d4d885dcad42201a27ed9324f8f0f760b78700d8db9ced39a511cffe7eae",
+                  "repo/recorded/change.diff":  "efab09186b10ae1d2f863255d02c271f80e9d8a88b4a18f86a07316c54edc0af",
+                  "repo/tests/status-downgrade.mjs":  "400d764754bb0d9329a57c1112274407314d645c4aa5aa24ba3dab52481e521b",
+                  "repo/web/srs.js":  "df13bc5c7653cca73f26222aeb4906eeda3e5a8d6a07e02e896601a95db7e783"
+              }
+}

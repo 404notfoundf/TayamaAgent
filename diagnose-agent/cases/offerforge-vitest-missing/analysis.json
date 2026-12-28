@@ -1,0 +1,20 @@
+{
+  "root_cause": {
+    "summary": "本地工作区没有安装 package.json 声明的 devDependencies，因此 npm test 找不到 vitest。",
+    "confidence": "likely",
+    "evidence_refs": ["evidence/log-1.txt"]
+  },
+  "candidates": [
+    {
+      "id": "C1",
+      "verdict": "confirmed",
+      "reason": "真实命令输出明确显示 vitest 不在 PATH 中。"
+    }
+  ],
+  "suggestion": {
+    "summary": "在业务仓根目录执行 npm ci 安装锁定依赖后重新运行测试。",
+    "verify_command": "npm test"
+  },
+  "uncovered_risks": ["尚未验证安装后的完整测试是否全部通过。"],
+  "harness_calls": [{"name":"diagnosing-bugs","version":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","artifact":"按 diagnosing-bugs 完成红绿反馈循环：复现失败、核对证据、确定同一命令复验。"}]
+}

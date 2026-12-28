@@ -1,0 +1,12 @@
+{
+    "schema_version":  1,
+    "algorithm":  "sha256",
+    "created_at":  "2026-12-25T09:44:19+08:00",
+    "files":  {
+                  "analysis.json":  "4b7bcc362fe727040701d0019830a18d913cd7bcaf5991b4316a00d2a5a8e280",
+                  "case.yml":  "ce67528645d7b5eacb139d891042e8b0065ab60c60b7c3e1b1d8f7a6ff32818f",
+                  "grade.json":  "5518fc3b4abc54902692f65ac70694e6d010cb4233749055f0e954a5ab4bff29",
+                  "origin.json":  "7563c1574e110dfcc647bcddee910de6440b593155912827145658f5e8c71216",
+                  "repo/recorded/failure.log":  "68a71b6bc6c1b5089d6801bd056fd18733bbe52efaa0b6bfd3dd0b44e5efd432"
+              }
+}

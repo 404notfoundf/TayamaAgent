@@ -1,0 +1,20 @@
+{
+  "root_cause": {
+    "summary": "满分复习的档位推进条件被改成 ratio > 1，而得分比例最大为 1，因此满分复习也不会提升复习档位。",
+    "confidence": "likely",
+    "evidence_refs": ["evidence/log-1.txt", "evidence/log-2.txt"]
+  },
+  "candidates": [
+    {
+      "id": "C1",
+      "verdict": "confirmed",
+      "reason": "真实测试期望 level=2、interval=4，实际得到 level=0，变更快照显示满分判断从 >= 1 改成了 > 1。"
+    }
+  ],
+  "suggestion": {
+    "summary": "把满分判断恢复为 ratio >= 1，再运行完整前端测试。",
+    "verify_command": "npm test"
+  },
+  "uncovered_risks": ["尚未验证其他依赖复习档位的牌组和预测测试。"],
+  "harness_calls": [{"name":"diagnosing-bugs","version":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","artifact":"按 diagnosing-bugs 完成红绿反馈循环：复现失败、核对证据、确定同一命令复验。"}]
+}

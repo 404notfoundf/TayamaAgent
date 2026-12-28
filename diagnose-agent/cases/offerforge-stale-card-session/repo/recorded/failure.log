@@ -1,0 +1,6 @@
+控制台错误：
+TypeError: Cannot read properties of undefined (reading 'id')
+    at cardQuestion (web/app.js)
+    at renderCard (web/app.js)
+
+复现：恢复旧版 Markdown 后，已保存的卡片会话仍引用题库中不存在的题号，页面停在空白卡片。

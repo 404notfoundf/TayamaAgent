@@ -1,0 +1,9 @@
+{
+  "status": "PASS",
+  "root_cause": {
+    "summary": "移动端按钮被 CSS 层级遮挡，事件委托逻辑正常。"
+  },
+  "suggestion": {
+    "summary": "调整 z-index。"
+  }
+}

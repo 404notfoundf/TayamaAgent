@@ -1,0 +1,4 @@
+手机端点击复现：
+1. 页面主容器为 <main data-tab="cards">。
+2. 点击 #tabs 内的题库按钮，事件目标的 click 处理先执行 e.target.closest("[data-tab]")。
+3. 该查询命中外层 main[data-tab]，按钮点击被误当成主容器切换，详情中的操作没有执行。

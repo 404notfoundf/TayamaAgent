@@ -1,0 +1,28 @@
+{
+  "criteria": [
+    {
+      "id": "root-cause",
+      "score": 1,
+      "reason": "正确指出旧实现返回旧状态导致不能降级"
+    },
+    {
+      "id": "verification",
+      "score": 1,
+      "reason": "提出按最新成绩返回状态并重跑验证"
+    }
+  ],
+  "evidence_refs": [
+    "evidence/command.log",
+    "evidence/log-1.txt"
+  ],
+  "model": {
+    "provider": "fixture",
+    "name": "diagnose-grade",
+    "version": "1",
+    "parameters": {}
+  },
+  "cost": {
+    "amount": 0,
+    "currency": "USD"
+  }
+}

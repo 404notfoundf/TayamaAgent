@@ -1,0 +1,10 @@
+{
+  "repository": "OfferForge",
+  "revision": "0b4a0b6",
+  "incident": "干净克隆未安装锁定依赖，npm test 无法启动 vitest。",
+  "artifacts": [
+    "repo/recorded/failure.log"
+  ],
+  "recorded_at": "2026-12-24",
+  "synthetic": false
+}

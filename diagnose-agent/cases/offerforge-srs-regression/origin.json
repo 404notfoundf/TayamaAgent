@@ -1,0 +1,11 @@
+{
+  "repository": "OfferForge",
+  "revision": "0b4a0b6+recorded-validation-change",
+  "incident": "复习排期边界改变后，完整前端测试在排期断言失败。",
+  "artifacts": [
+    "repo/recorded/failure.log",
+    "repo/recorded/change.diff"
+  ],
+  "recorded_at": "2026-12-24",
+  "synthetic": false
+}

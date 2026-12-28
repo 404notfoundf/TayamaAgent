@@ -1,0 +1,16 @@
+{
+    "schema_version":  1,
+    "algorithm":  "sha256",
+    "created_at":  "2026-12-25T09:44:19+08:00",
+    "files":  {
+                  "analysis.json":  "dad79387c4bb07c2ad0e8d71e43fb368a087b7f4e0afa3690ac5c559f7ed5c50",
+                  "case.yml":  "5450809958e157af74684ef44f708c5d5f4cd99cdd6c7fc0f29398729a88f245",
+                  "feedback.json":  "835eb2d9d566016726a47b579e03c6d8e9f9bfc83e797aa9d314ccc6efbaf9b5",
+                  "grade.json":  "6843bb6edafb896dfe5afda1a0fd14025e121c88b615655e3eb21eb6d3399514",
+                  "origin.json":  "45fb3b8b05013f25fd5de9bfa2f5fcb16bc58f0d4ea7e3e1dda7d9444cd87740",
+                  "previous-result.json":  "23fef4349a88ac23cd0d47ce0ee5d239b23d372c10df2dddae9e3139cdc79883",
+                  "repo/recorded/change.diff":  "a594027304375004b68be0b23a4379c310d9017c31de36c321d45962ea50f742",
+                  "repo/recorded/failure.log":  "267a28cfc612ed8f4247b01c0015b71f4e9553c1127226f446ebda623cc83195",
+                  "repo/web/mobile/mobile.js":  "ac5aa86526e2f56dc36ade59b739dfe614993d24f9489262d6071821b3738da3"
+              }
+}

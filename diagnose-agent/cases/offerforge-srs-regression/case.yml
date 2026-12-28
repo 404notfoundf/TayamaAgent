@@ -1,0 +1,29 @@
+provenance: "real"
+category: "logs-only"
+origin:
+  repository: "OfferForge"
+  revision: "0b4a0b6+recorded-validation-change"
+  captured_at: "2026-12-24T10:00:00+08:00"
+  reference: "recorded/failure.log; captured 2026-12-24"
+  method: "OfferForge 验证克隆中的实际失败输出与变更快照"
+budget_usd: 1
+source: 真实失败：2026-12-24 在 OfferForge 克隆修改复习排期边界后执行 npm test
+symptom: 复习排期测试在满分复习后失败
+log_paths:
+  - recorded/failure.log
+  - recorded/change.diff
+expect:
+  rules: [assertion-failed]
+  status: PASS
+rubric:
+  version: "1"
+  confirmed_by: "TayamaAgent maintainers"
+  expected_answer: "满分复习档位不推进是因为边界从 ratio >= 1 改成了 ratio > 1；应恢复边界并运行完整测试。"
+  evidence_refs: [evidence/log-1.txt, evidence/log-2.txt]
+  criteria:
+    - id: root-cause
+      description: 指出满分复习无法推进档位与 ratio 比较边界错误有关
+      weight: 2
+    - id: verification
+      description: 提出恢复 ratio >= 1 并重新运行测试
+      weight: 1

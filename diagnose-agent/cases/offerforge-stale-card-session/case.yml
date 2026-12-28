@@ -1,0 +1,29 @@
+provenance: "real"
+category: "rule-misjudgment"
+origin:
+  repository: "OfferForge"
+  revision: "9f9fb78^"
+  captured_at: "2026-12-24T10:00:00+08:00"
+  reference: "commit 9f9fb78"
+  method: "按真实提交说明固定报错状态与修复前源码，错误归类为 code-error 泛化候选"
+budget_usd: 1
+source: "真实历史问题：OfferForge 9f9fb78 清理旧卡片会话中的缺失题号"
+symptom: 恢复旧版 Markdown 后，进行中的卡片会话打开为空白
+log_paths:
+  - recorded/failure.log
+  - recorded/change.diff
+expect:
+  rules: []
+  status: PASS
+rubric:
+  version: "1"
+  confirmed_by: "TayamaAgent maintainers"
+  expected_answer: "题库重新加载后，已保存的卡片会话仍保留已被删除或改号的题号，渲染时取不到题目；应过滤当前题库不存在的题号，并在队列为空时结束或清除旧会话。"
+  evidence_refs: [evidence/log-1.txt, evidence/log-2.txt]
+  criteria:
+    - id: root-cause
+      description: 指出旧卡片会话引用了当前题库不存在的题号
+      weight: 2
+    - id: verification
+      description: 提出加载题库后清理无效题号并处理空队列
+      weight: 1

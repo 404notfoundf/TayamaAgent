@@ -1,0 +1,14 @@
+{
+  "repository": "OfferForge",
+  "revision": "9f9fb78^",
+  "fix_revision": "9f9fb78",
+  "incident": "保存的卡片会话引用已不在题库中的题号，导致卡片视图空白。",
+  "artifacts": [
+    "repo/web/app.js",
+    "repo/recorded/failure.log",
+    "repo/recorded/change.diff"
+  ],
+  "method": "固定修复前源码，并按提交说明保留可控重放错误。",
+  "recorded_at": "2026-12-24",
+  "synthetic": false
+}

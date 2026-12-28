@@ -1,0 +1,14 @@
+{
+  "repository": "OfferForge",
+  "revision": "7abe871^",
+  "fix_revision": "7abe871",
+  "incident": "卡片复习状态原实现只升不降；后续提交改为按最近一次成绩决定。",
+  "artifacts": [
+    "repo/web/srs.js",
+    "repo/tests/status-downgrade.mjs",
+    "repo/recorded/change.diff"
+  ],
+  "method": "固定修复前源码并加入最小可执行回归断言。",
+  "recorded_at": "2026-12-24",
+  "synthetic": false
+}

@@ -1,0 +1,10 @@
+{
+  "items": [
+    {
+      "reason": "model_conclusion_wrong",
+      "comment": "实际不是 CSS 遮挡，closest 先命中了 main[data-tab]。",
+      "expected": "指出 selector 过宽并收窄到 #tabs [data-tab]。",
+      "expected_status": "PASS"
+    }
+  ]
+}

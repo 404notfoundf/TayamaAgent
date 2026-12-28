@@ -1,0 +1,19 @@
+{
+  "root_cause": {
+    "summary": "onClick 使用 e.target.closest(\"[data-tab]\") 查找标签按钮，selector 过宽，会先选中带 data-tab 属性的 main 容器。",
+    "confidence": "likely",
+    "evidence_refs": [
+      "evidence/log-1.txt",
+      "evidence/log-2.txt"
+    ]
+  },
+  "candidates": [],
+  "suggestion": {
+    "summary": "把委托查询限定为 #tabs [data-tab]，再复测手机端各标签内部点击。",
+    "verify_command": "在移动端依次点击标签及详情内操作，确认只有标签按钮触发 setTab"
+  },
+  "uncovered_risks": [
+    "当前 Case 不启动真实手机浏览器，核心触发链路由固定日志证明。"
+  ],
+  "harness_calls": [{"name":"diagnosing-bugs","version":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","artifact":"按 diagnosing-bugs 完成红绿反馈循环：复现失败、核对证据、确定同一命令复验。"}]
+}

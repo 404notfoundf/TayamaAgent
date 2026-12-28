@@ -1,0 +1,11 @@
+{
+    "schema_version":  1,
+    "algorithm":  "sha256",
+    "created_at":  "2026-12-25T09:44:19+08:00",
+    "files":  {
+                  "analysis.json":  "61fe08216a2ff46fdb0845f0f309e69dbd19e32f289c56ac7d82783e0ec50074",
+                  "case.yml":  "b669e14b0199af914f86b88536931ed9c732c094c7b76465346c582cb8bc2656",
+                  "grade.json":  "ca95114f44847f9bc9052a8fd49a206ace58339b3105f3a90982ef99cb23233c",
+                  "repo/src/price.py":  "ee03d25468628b0df734341a719378fe57ff3a96c43d81b122f067d87cbd7ea4"
+              }
+}

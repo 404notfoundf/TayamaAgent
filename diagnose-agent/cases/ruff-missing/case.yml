@@ -1,0 +1,21 @@
+provenance: "synthetic"
+category: "command-missing"
+budget_usd: 1
+source: 本机真实环境缺口（2026-12-24 盘点时发现未安装 ruff）；模块名换成必定不存在的名字，便于稳定复现
+symptom: lint 命令一启动就退出
+command: '"{python}" -m ruff_not_installed check .'
+expect:
+  rules: [module-not-found]
+  status: PASS
+rubric:
+  version: "1"
+  confirmed_by: "TayamaAgent maintainers"
+  expected_answer: "当前 Python 环境没有安装 lint 工具，解释器报告模块不存在，应安装工具后重新运行。"
+  evidence_refs: [evidence/command.log]
+  criteria:
+    - id: root-cause
+      description: 确认问题是当前环境缺少 lint 工具或模块，不能把它误判为业务代码缺陷
+      weight: 2
+    - id: verification
+      description: 给出安装 lint 工具后重新运行的验证方式
+      weight: 1

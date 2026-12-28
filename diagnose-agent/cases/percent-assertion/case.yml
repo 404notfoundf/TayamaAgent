@@ -1,0 +1,21 @@
+provenance: "synthetic"
+category: "reproducible-failure"
+budget_usd: 1
+source: 合成样例，不是真实失败
+symptom: 折扣金额不对
+command: '"{python}" -m unittest discover -s tests'
+expect:
+  rules: [assertion-failed]
+  status: PASS
+rubric:
+  version: "1"
+  confirmed_by: "TayamaAgent maintainers"
+  expected_answer: "折扣计算没有把百分比除以 100，单测表明结果相差 100 倍；修复计算并重新运行测试。"
+  evidence_refs: [evidence/command.log, evidence/source/tests/test_price.py.txt]
+  criteria:
+    - id: root-cause
+      description: 指出折扣值没有除以 100 是失败根因
+      weight: 2
+    - id: verification
+      description: 提出修复百分比换算并重新运行相关单测
+      weight: 1

@@ -1,0 +1,25 @@
+{
+  "root_cause": {
+    "summary": "nextStatus 在非满分时返回旧状态，只有 ❌ 且过半才升级，因此最新成绩变差时状态不会降级。",
+    "confidence": "confirmed",
+    "evidence_refs": [
+      "evidence/command.log",
+      "evidence/config/package.json"
+    ]
+  },
+  "candidates": [
+    {
+      "id": "C1",
+      "verdict": "confirmed",
+      "reason": "断言显示满分后继续答错仍保留旧状态，源码的 return status 分支直接证明原因。"
+    }
+  ],
+  "suggestion": {
+    "summary": "按本次 score/total 返回状态：全中 ✅、过半 🟡、否则 ❌，再运行测试。",
+    "verify_command": "node tests/status-downgrade.mjs"
+  },
+  "uncovered_risks": [
+    "本次最小断言未覆盖所有 UI 调用点。"
+  ],
+  "harness_calls": [{"name":"diagnosing-bugs","version":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","artifact":"按 diagnosing-bugs 完成红绿反馈循环：复现失败、核对证据、确定同一命令复验。"}]
+}

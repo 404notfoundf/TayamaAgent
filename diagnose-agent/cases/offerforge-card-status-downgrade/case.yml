@@ -1,0 +1,29 @@
+provenance: "real"
+category: "reproducible-failure"
+origin:
+  repository: "OfferForge"
+  revision: "7abe871^"
+  captured_at: "2026-12-24T10:00:00+08:00"
+  reference: "commit 7abe871"
+  method: "固定历史错误源码，并用不依赖第三方包的 Node 断言复现"
+budget_usd: 1
+source: "真实历史回归：OfferForge 7abe871 修复卡片状态只升不降"
+symptom: 最新一次复习成绩应把卡片状态降级时，状态仍保持旧值
+command: 'node tests/status-downgrade.mjs'
+log_paths:
+  - recorded/change.diff
+expect:
+  rules: [assertion-failed]
+  status: PASS
+rubric:
+  version: "1"
+  confirmed_by: "TayamaAgent maintainers"
+  expected_answer: "旧 nextStatus 只在答错状态且得分过半时升级，其他情况保留旧状态，导致成绩下降时状态不能按最新结果降级；应改为按本次成绩返回 ✅、🟡 或 ❌。"
+  evidence_refs: [evidence/command.log, evidence/log-1.txt]
+  criteria:
+    - id: root-cause
+      description: 指出旧实现只升不降，状态没有按本次复习成绩计算
+      weight: 2
+    - id: verification
+      description: 提出让状态跟随本次成绩并可升可降，再运行相关断言或单测验证
+      weight: 1
