@@ -137,6 +137,20 @@ func TestHappyPathAndResume(t *testing.T) {
 	}
 }
 
+func TestDecodeStrictRejectsOversizedInput(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, maxWorkflowJSONBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	var state map[string]any
+	if err := decodeStrict(path, &state); err == nil || !strings.Contains(err.Error(), "大小上限") {
+		t.Fatalf("超限工作流状态应被拒绝：%v", err)
+	}
+}
+
 func TestDiagnosisRetryAndPatchRejection(t *testing.T) {
 	fixture := startWorkflow(t)
 	fixture.finish(t, "coding", "failed")
@@ -445,18 +459,43 @@ func TestLegacyWorkflowDigestMigration(t *testing.T) {
 	}
 }
 
-func TestOpenMissingWorkflowDoesNotCreateDirectory(t *testing.T) {
+func TestMissingWorkflowOperationsDoNotCreateDirectory(t *testing.T) {
 	repo := t.TempDir()
 	const workflowID = "00000000-000000-workflow-99"
-	if _, err := Open(repo, workflowID); err == nil {
-		t.Fatal("不存在的工作流必须返回错误")
+	operations := []struct {
+		name string
+		run  func() error
+	}{
+		{name: "open", run: func() error {
+			_, err := Open(repo, workflowID)
+			return err
+		}},
+		{name: "finish", run: func() error {
+			_, err := Finish(repo, workflowID, "coding", "success", "", "")
+			return err
+		}},
+		{name: "attach", run: func() error {
+			_, err := Attach(repo, workflowID, "run-id")
+			return err
+		}},
+		{name: "signoff", run: func() error {
+			_, err := Signoff(repo, workflowID, "reviewer", "")
+			return err
+		}},
+	}
+	for _, operation := range operations {
+		t.Run(operation.name, func(t *testing.T) {
+			if err := operation.run(); err == nil {
+				t.Fatal("不存在的工作流必须返回错误")
+			}
+		})
 	}
 	dir, err := workflowDir(repo, workflowID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
-		t.Fatalf("打开不存在的工作流不应创建目录：%v", err)
+		t.Fatalf("不存在的工作流操作不应创建目录：%v", err)
 	}
 }
 

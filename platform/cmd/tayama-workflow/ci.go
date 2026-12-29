@@ -296,12 +296,29 @@ func verifyAdjacentExecutable(path string) error {
 }
 
 func ciEnvironment(workflowID, baseline string) []string {
-	result := append([]string(nil), os.Environ()...)
+	return ciEnvironmentFrom(os.Environ(), workflowID, baseline)
+}
+
+func ciEnvironmentFrom(parent []string, workflowID, baseline string) []string {
+	result := agentruntime.ToolEnvironment(parent)
+	for _, name := range []string{
+		"OTEL_EXPORTER_OTLP_ENDPOINT",
+		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+		"OTEL_EXPORTER_OTLP_HEADERS",
+		"OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+	} {
+		if value := ciEnvironmentValue(parent, name); value != "" {
+			result = setCIEnvironment(result, name, value)
+		}
+	}
 	values := map[string]string{
 		"TAYAMA_BASELINE":     strings.TrimSpace(baseline),
 		"TAYAMA_TRIGGER_KIND": "ci",
-		"TAYAMA_TRIGGER_BY":   firstEnvironmentValue("TAYAMA_TRIGGER_BY", "ci"),
+		"TAYAMA_TRIGGER_BY":   ciEnvironmentValue(parent, "TAYAMA_TRIGGER_BY"),
 		"TAYAMA_WORKFLOW_ID":  workflowID,
+	}
+	if strings.TrimSpace(values["TAYAMA_TRIGGER_BY"]) == "" {
+		values["TAYAMA_TRIGGER_BY"] = "ci"
 	}
 	for key, value := range values {
 		result = setCIEnvironment(result, key, value)
@@ -309,11 +326,14 @@ func ciEnvironment(workflowID, baseline string) []string {
 	return result
 }
 
-func firstEnvironmentValue(name, fallback string) string {
-	if value := strings.TrimSpace(os.Getenv(name)); value != "" {
-		return value
+func ciEnvironmentValue(parent []string, name string) string {
+	for _, item := range parent {
+		key, value, found := strings.Cut(item, "=")
+		if found && strings.EqualFold(key, name) {
+			return strings.TrimSpace(value)
+		}
 	}
-	return fallback
+	return ""
 }
 
 func setCIEnvironment(environment []string, key, value string) []string {

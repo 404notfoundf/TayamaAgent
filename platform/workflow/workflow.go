@@ -20,6 +20,8 @@ var (
 	runIDPattern      = regexp.MustCompile(`^\d{8}-\d{6}-(diagnose|gate)-\d{2}$`)
 )
 
+const maxWorkflowJSONBytes int64 = 16 << 20
+
 func resolveRoot(explicit string) (string, error) {
 	root, err := agentruntime.BusinessRepoRoot(explicit)
 	if err != nil {
@@ -78,6 +80,12 @@ func lockWorkflow(root, workflowID string) (*contracts.FileLock, error) {
 	if err != nil {
 		return nil, err
 	}
+	if _, err := os.Lstat(filepath.Join(dir, "input.json")); err != nil {
+		if os.IsNotExist(err) {
+			return nil, contracts.Errorf("找不到工作流：%s", workflowID)
+		}
+		return nil, contracts.Errorf("无法检查工作流：%v", err)
+	}
 	lock, err := contracts.AcquireFileLock(filepath.Join(dir, ".workflow.lock"), 10*time.Second)
 	if err != nil {
 		return nil, contracts.Errorf("无法锁定工作流：%v", err)
@@ -86,9 +94,12 @@ func lockWorkflow(root, workflowID string) (*contracts.FileLock, error) {
 }
 
 func decodeStrict(path string, target any) error {
-	data, err := os.ReadFile(path)
+	data, truncated, err := contracts.ReadRegularFile(path, maxWorkflowJSONBytes)
 	if err != nil {
 		return contracts.Errorf("无法读取 %s：%v", path, err)
+	}
+	if truncated {
+		return contracts.Errorf("无法读取 %s：文件超过 %d 字节大小上限", path, maxWorkflowJSONBytes)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})))
 	decoder.DisallowUnknownFields()
@@ -438,16 +449,6 @@ func Open(repoRoot, workflowID string) (View, error) {
 		return View{}, err
 	}
 	workflowID = strings.TrimSpace(workflowID)
-	dir, err := workflowDir(root, workflowID)
-	if err != nil {
-		return View{}, err
-	}
-	if _, err := os.Stat(filepath.Join(dir, "input.json")); err != nil {
-		if os.IsNotExist(err) {
-			return View{}, contracts.Errorf("找不到工作流：%s", workflowID)
-		}
-		return View{}, contracts.Errorf("无法检查工作流：%v", err)
-	}
 	lock, err := lockWorkflow(root, workflowID)
 	if err != nil {
 		return View{}, err

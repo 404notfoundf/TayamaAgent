@@ -8,12 +8,14 @@ import (
 	"os"
 
 	"tayamaagent.local/platform/contracts"
+	"tayamaagent.local/platform/observability"
 	"tayamaagent.local/platform/workflow"
 )
 
 var version = "dev"
 
 func main() {
+	observability.EnableTraceExport()
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
@@ -40,7 +42,7 @@ func output(view workflow.View, err error, stdout, stderr io.Writer) int {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "用法：tayama-workflow <start|status|resume|finish|attach|signoff|ci|knowledge|version> [options]")
+		fmt.Fprintln(stderr, "用法：tayama-workflow <start|status|resume|finish|attach|signoff|ci|knowledge|cache|insights|version> [options]")
 		return 2
 	}
 	if args[0] == "version" || args[0] == "--version" {
@@ -131,6 +133,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	case "knowledge":
 		return runKnowledge(args[1:], stdout, stderr)
+
+	case "cache":
+		return runCache(args[1:], stdout, stderr)
+
+	case "insights":
+		return runInsights(args[1:], stdout, stderr)
 
 	default:
 		fmt.Fprintln(stderr, "未知命令："+args[0])
