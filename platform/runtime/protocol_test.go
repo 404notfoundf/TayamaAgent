@@ -583,6 +583,34 @@ func TestTraceRejectsSymlink(t *testing.T) {
 	}
 }
 
+func TestTraceAppendRejectsOversizedExistingAndNewContent(t *testing.T) {
+	run, err := CreateRun(t.TempDir(), "diagnose", map[string]any{"symptom": "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nextTraceData(run.Path, map[string]any{
+		"step": "large", "detail": strings.Repeat("a", maxRunTraceLineBytes),
+	}); err == nil || !strings.Contains(err.Error(), "单行") {
+		t.Fatalf("超大 Trace 新记录必须被拒绝：%v", err)
+	}
+	path := filepath.Join(run.Path, "trace.jsonl")
+	file, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Truncate(maxRunTraceBytes + 1); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nextTraceData(run.Path, map[string]any{"step": "next"}); err == nil ||
+		!strings.Contains(err.Error(), "上限") {
+		t.Fatalf("超大现有 Trace 必须拒绝整文件读取：%v", err)
+	}
+}
+
 func TestResultValidationAndEvidenceBoundary(t *testing.T) {
 	repo := t.TempDir()
 	run, err := CreateRun(repo, "diagnose", map[string]any{"symptom": "x"})

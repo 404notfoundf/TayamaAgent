@@ -271,6 +271,7 @@ func referencedRunsAtRoot(root *os.Root, referenceDirs []string) (map[string]str
 			for _, key := range []string{"prev_run_id", "admission_run_id"} {
 				addReference(result, contracts.String(value, key), filename)
 			}
+			collectRunIDs(value["reference_run_ids"], result, filename)
 		}
 		if _, err := root.Lstat(filepath.Join(current, "feedback.json")); err == nil {
 			result[current] = appendReason(result[current], "feedback")

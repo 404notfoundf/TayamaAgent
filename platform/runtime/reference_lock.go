@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"os"
 	"path/filepath"
 	"time"
 
@@ -13,11 +12,11 @@ const runReferenceLockTimeout = 30 * time.Second
 // The lock is user-wide because history and release writers know referenced
 // run IDs without retaining the repository that contains each run.
 func acquireRunReferenceLock() (*contracts.FileLock, error) {
-	cache, err := os.UserCacheDir()
+	cache, err := contracts.CacheRoot()
 	if err != nil {
 		return nil, contracts.Errorf("无法定位运行引用锁目录：%v", err)
 	}
-	path := filepath.Join(cache, "TayamaAgent", "locks", "run-references.lock")
+	path := filepath.Join(cache, "locks", "run-references.lock")
 	lock, err := contracts.AcquireFileLock(path, runReferenceLockTimeout)
 	if err != nil {
 		return nil, contracts.Errorf("无法锁定运行引用：%v", err)

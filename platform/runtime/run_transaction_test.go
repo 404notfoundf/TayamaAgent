@@ -294,12 +294,19 @@ func TestRunFileStateUsesOpenedDirectoryRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	state, err := readRunFileStateAtRoot(root, "result.json")
+	content, err := readRunFileAtRoot(root, "result.json", maxRunMetadataBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !state.exists || string(state.data) != "original\n" {
-		t.Fatalf("读取不应跟随被替换的目录路径：%q", state.data)
+	if !content.state.exists || string(content.data) != "original\n" {
+		t.Fatalf("读取不应跟随被替换的目录路径：%q", content.data)
+	}
+	state, err := inspectRunFileAtRoot(root, "result.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !state.exists || state.digest != contracts.SHA256Bytes([]byte("original\n")) {
+		t.Fatalf("摘要读取不应跟随被替换的目录路径：%+v", state)
 	}
 }
 
@@ -317,11 +324,124 @@ func TestRunFileStateAtRootRejectsEscapesAndDirectories(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	if _, err := readRunFileStateAtRoot(root, "../outside.txt"); err == nil {
+	if _, err := inspectRunFileAtRoot(root, "../outside.txt"); err == nil {
 		t.Fatal("目录根读取必须拒绝越界路径")
 	}
-	if _, err := readRunFileStateAtRoot(root, "evidence"); err == nil {
+	if _, err := inspectRunFileAtRoot(root, "evidence"); err == nil {
 		t.Fatal("目录根读取必须拒绝目录")
+	}
+}
+
+func TestRunTransactionJournalRejectsOversizedContent(t *testing.T) {
+	run, err := CreateRun(t.TempDir(), "gate", map[string]any{"mode": "admission"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.OpenFile(
+		runTransactionPath(run.Path),
+		os.O_CREATE|os.O_WRONLY|os.O_TRUNC,
+		0o600,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Truncate(maxRunMetadataBytes + 1); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverRunTransactionLocked(run.Path); err == nil ||
+		!strings.Contains(err.Error(), "上限") {
+		t.Fatalf("超大事务日志必须拒绝整文件读取：%v", err)
+	}
+	if _, err := os.Stat(runTransactionPath(run.Path)); err != nil {
+		t.Fatalf("拒绝事务日志后不应删除原文件：%v", err)
+	}
+}
+
+func TestRunTransactionInspectsAndBacksUpFilesWithoutLoadingContent(t *testing.T) {
+	run, err := CreateRun(t.TempDir(), "diagnose", map[string]any{"symptom": "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	patchPath := filepath.Join(run.Path, "patch.diff")
+	file, err := os.Create(patchPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := maxRunMetadataBytes + 1
+	if err := file.Truncate(size); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	root, err := contracts.OpenDirectoryRoot(run.Path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := inspectRunFileAtRoot(root, "patch.diff")
+	_ = root.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !state.exists || state.digest == "" {
+		t.Fatalf("摘要读取必须支持大于元数据上限的运行文件：%+v", state)
+	}
+
+	transaction, _, err := beginRunTransaction(run.Path, []runFileChange{{
+		Path: "patch.diff", Data: []byte("replacement\n"), Mode: 0o644,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range transaction.Entries {
+		if entry.Path != "patch.diff" {
+			continue
+		}
+		backup, err := os.Stat(filepath.Join(run.Path, entry.Backup))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if backup.Size() != size {
+			t.Fatalf("事务备份大小不正确：%d，期望 %d", backup.Size(), size)
+		}
+		return
+	}
+	t.Fatal("运行事务没有登记 patch.diff 备份")
+}
+
+func TestRunTransactionRejectsFileTooLargeToRestore(t *testing.T) {
+	run, err := CreateRun(t.TempDir(), "diagnose", map[string]any{"symptom": "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	patchPath := filepath.Join(run.Path, "patch.diff")
+	file, err := os.Create(patchPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Truncate(maxRunRestoreBytes + 1); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := beginRunTransaction(run.Path, []runFileChange{{
+		Path: "patch.diff", Data: []byte("replacement\n"), Mode: 0o644,
+	}}); err == nil || !strings.Contains(err.Error(), "不能备份") {
+		t.Fatalf("超过恢复上限的运行文件必须拒绝备份：%v", err)
+	}
+	backups, err := filepath.Glob(filepath.Join(run.Path, runBackupPrefix+"*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(backups) != 0 {
+		t.Fatalf("拒绝事务后不应保留备份：%v", backups)
 	}
 }
 

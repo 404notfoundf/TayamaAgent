@@ -8,7 +8,26 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"tayamaagent.local/platform/contracts"
 )
+
+func TestToolACLLockUsesCacheRoot(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv(contracts.CacheDirEnv, cache)
+	if err := withToolACLLock(filepath.Join(t.TempDir(), "tool"), func() error {
+		locks, err := filepath.Glob(filepath.Join(cache, "locks", "acl", "*.lock"))
+		if err != nil {
+			return err
+		}
+		if len(locks) != 1 {
+			t.Fatalf("ACL 锁未位于统一缓存根目录：%v", locks)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestIsolatedCommandWritesWorkspaceAndCannotEscape(t *testing.T) {
 	workspace := t.TempDir()

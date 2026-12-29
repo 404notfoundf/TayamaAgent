@@ -50,6 +50,7 @@ type appContainerRun struct {
 	toolSID     *windows.SID
 	workspace   string
 	tempRoot    string
+	tempLease   *CacheDirectoryLease
 	pathPrefix  []string
 	aclPaths    []string
 	job         windows.Handle
@@ -76,9 +77,13 @@ func runIsolatedCommand(command, cwd string, timeout float64) CommandResult {
 		}
 		accessErr := ensureToolCapabilityAccess(program.root, toolSIDText)
 		if accessErr != nil || !toolCapabilityAccessGranted(program.executable, toolSIDText) {
-			program, err = mirrorToolProgram(program)
+			var cacheLease *contracts.FileLock
+			program, cacheLease, err = mirrorToolProgram(program)
 			if err != nil {
 				return isolationUnavailable(fmt.Errorf("无法准备隔离工具副本：%w", err))
+			}
+			if cacheLease != nil {
+				defer cacheLease.Release()
 			}
 			if err := ensureToolCapabilityAccess(program.root, toolSIDText); err != nil {
 				return isolationUnavailable(err)
@@ -163,18 +168,19 @@ func newAppContainerRun(workspace string, toolSID *windows.SID, pathPrefix []str
 	if err != nil {
 		return nil, err
 	}
-	tempRoot, err := sandboxTempRoot("isolation")
+	tempLease, err := CreateCacheDirectory("isolation", "run-")
 	if err != nil {
 		return nil, fmt.Errorf("无法创建隔离临时目录：%w", err)
 	}
+	tempRoot := tempLease.Path
 	run := &appContainerRun{
-		profile: profile, workspace: workspace, tempRoot: tempRoot,
+		profile: profile, workspace: workspace, tempRoot: tempRoot, tempLease: tempLease,
 		toolSID: toolSID, pathPrefix: pathPrefix,
 	}
 	created := false
 	defer func() {
 		if !created {
-			_ = os.RemoveAll(tempRoot)
+			_ = tempLease.Close()
 		}
 	}()
 	for _, directory := range []string{"home", "tmp", "cache", "config", "go-cache"} {
@@ -415,7 +421,8 @@ func (run *appContainerRun) close() {
 	}
 	run.revokeWorkspaceAccess()
 	run.deleteProfile()
-	_ = os.RemoveAll(run.tempRoot)
+	_ = run.tempLease.Close()
+	run.tempLease = nil
 }
 
 func configureJob(job windows.Handle) error {
@@ -549,7 +556,11 @@ func withToolACLLock(target string, operation func() error) error {
 		return err
 	}
 	digest := contracts.SHA256Bytes([]byte(strings.ToLower(filepath.Clean(absolute))))
-	lockPath := filepath.Join(os.TempDir(), "tayama-acl-"+digest[:24]+".lock")
+	cache, err := contracts.CacheRoot()
+	if err != nil {
+		return fmt.Errorf("无法定位工具目录权限锁：%w", err)
+	}
+	lockPath := filepath.Join(cache, "locks", "acl", digest[:24]+".lock")
 	lock, err := contracts.AcquireFileLock(lockPath, 30*time.Second)
 	if err != nil {
 		return fmt.Errorf("无法锁定工具目录权限：%w", err)

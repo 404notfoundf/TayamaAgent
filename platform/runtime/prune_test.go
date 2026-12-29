@@ -295,6 +295,33 @@ func TestPruneKnowledgeRunsProtectsProposalSource(t *testing.T) {
 	}
 }
 
+func TestPruneProtectsReferenceRunIDArrays(t *testing.T) {
+	repo := t.TempDir()
+	now := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
+	started := now.Add(-72 * time.Hour)
+	sourceID := "20260101-000000-knowledge-01"
+	reportID := "20260101-000001-knowledge-01"
+	writePruneRecord(t, repo, sourceID, "knowledge", started, false)
+	reportPath := writePruneRecord(t, repo, reportID, "knowledge", started, false)
+	if err := contracts.WriteJSON(filepath.Join(reportPath, "result.json"), map[string]any{
+		"status": "PASS", "reference_run_ids": []string{sourceID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := PruneRunsWithOptions(repo, PruneOptions{
+		Agent: "knowledge", Keep: 0, MaxAge: 24 * time.Hour, DryRun: true, Now: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Removed) != 1 || result.Removed[0] != reportID {
+		t.Fatalf("未被其他运行引用的报告应进入清理：%+v", result)
+	}
+	if len(result.Protected) != 1 || result.Protected[0].RunID != sourceID {
+		t.Fatalf("reference_run_ids 指向的运行应受保护：%+v", result)
+	}
+}
+
 func TestRunFinishProtectsEvidenceIntegrity(t *testing.T) {
 	repo := t.TempDir()
 	run, err := CreateRun(repo, "diagnose", map[string]any{"symptom": "x"})

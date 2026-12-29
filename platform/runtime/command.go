@@ -127,7 +127,8 @@ func withPythonEnvironment(environment []string) []string {
 	return append(result, "PYTHONIOENCODING=utf-8", "PYTHONDONTWRITEBYTECODE=1")
 }
 
-func diagnosticEnvironment(parent []string) []string {
+// ToolEnvironment keeps only environment variables needed to run local tools.
+func ToolEnvironment(parent []string) []string {
 	filtered := make([]string, 0, len(safeEnvironmentKeys)+2)
 	for _, item := range parent {
 		name, _, found := strings.Cut(item, "=")
@@ -135,6 +136,11 @@ func diagnosticEnvironment(parent []string) []string {
 			filtered = append(filtered, item)
 		}
 	}
+	return filtered
+}
+
+func diagnosticEnvironment(parent []string) []string {
+	filtered := ToolEnvironment(parent)
 	return withPythonEnvironment(filtered)
 }
 

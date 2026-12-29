@@ -9,6 +9,7 @@ import (
 var safeEnvironmentKeys = map[string]bool{
 	"PATH":                    true,
 	"PATHEXT":                 true,
+	"TAYAMA_CACHE_DIR":        true,
 	"SYSTEMROOT":              true,
 	"WINDIR":                  true,
 	"COMSPEC":                 true,
@@ -111,8 +112,4 @@ func prependSandboxPath(environment []string, directories []string) []string {
 		prefixes = append(prefixes, current)
 	}
 	return append(result, "PATH="+strings.Join(prefixes, string(os.PathListSeparator)))
-}
-
-func sandboxTempRoot(prefix string) (string, error) {
-	return os.MkdirTemp("", "tayama-"+prefix+"-")
 }

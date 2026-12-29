@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -17,42 +18,44 @@ import (
 	"tayamaagent.local/platform/contracts"
 )
 
-func mirrorToolProgram(program isolatedProgram) (isolatedProgram, error) {
-	cacheRoot, err := os.UserCacheDir()
+var sandboxLockCleanupOnce sync.Once
+
+func mirrorToolProgram(program isolatedProgram) (isolatedProgram, *contracts.FileLock, error) {
+	cacheRoot, err := sandboxCacheRoot()
 	if err != nil {
-		return isolatedProgram{}, err
-	}
-	cacheRoot = filepath.Join(cacheRoot, "TayamaAgent", "sandbox-tools")
-	cacheRoot, err = filepath.Abs(cacheRoot)
-	if err != nil {
-		return isolatedProgram{}, err
+		return isolatedProgram{}, nil, err
 	}
 	root, err := contracts.OpenDirectoryRoot(cacheRoot, true)
 	if err != nil {
-		return isolatedProgram{}, fmt.Errorf("无法打开工具缓存目录：%w", err)
+		return isolatedProgram{}, nil, fmt.Errorf("无法打开工具缓存目录：%w", err)
 	}
 	defer root.Close()
 	key, err := toolCacheKey(program)
 	if err != nil {
-		return isolatedProgram{}, err
+		return isolatedProgram{}, nil, err
 	}
-	lock, err := contracts.AcquireFileLock(
-		filepath.Join(cacheRoot, "."+key[:16]+".lock"), 30*time.Second,
+	copyLock, err := contracts.AcquireFileLockInDirectory(
+		cacheRoot, sandboxCopyLockName(key[:16]), 30*time.Second,
 	)
 	if err != nil {
-		return isolatedProgram{}, err
+		return isolatedProgram{}, nil, err
 	}
-	defer lock.Release()
+	defer copyLock.Release()
+	sandboxLockCleanupOnce.Do(func() {
+		_, _ = CleanSandboxCache(SandboxCacheCleanupOptions{
+			ModifiedBefore: time.Now().Add(-sandboxCacheAutoRetention),
+		})
+	})
 	stagePrefix := "." + key[:16] + "-stage-"
 	if err := cleanupToolStagesAtRoot(root, stagePrefix); err != nil {
-		return isolatedProgram{}, err
+		return isolatedProgram{}, nil, err
 	}
 	relative, err := filepath.Rel(program.root, program.executable)
 	if err != nil {
-		return isolatedProgram{}, err
+		return isolatedProgram{}, nil, err
 	}
 	if relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-		return isolatedProgram{}, fmt.Errorf("工具执行文件越出工具目录：%s", program.executable)
+		return isolatedProgram{}, nil, fmt.Errorf("工具执行文件越出工具目录：%s", program.executable)
 	}
 	targetName := key[:24]
 	mirrored := isolatedProgram{
@@ -60,10 +63,10 @@ func mirrorToolProgram(program isolatedProgram) (isolatedProgram, error) {
 	}
 	targetInfo, statErr := root.Lstat(targetName)
 	if statErr == nil && targetInfo.Mode()&os.ModeSymlink != 0 {
-		return isolatedProgram{}, fmt.Errorf("工具缓存不能是符号链接：%s", targetName)
+		return isolatedProgram{}, nil, fmt.Errorf("工具缓存不能是符号链接：%s", targetName)
 	}
 	if statErr == nil && !targetInfo.IsDir() {
-		return isolatedProgram{}, fmt.Errorf("工具缓存不是目录：%s", targetName)
+		return isolatedProgram{}, nil, fmt.Errorf("工具缓存不是目录：%s", targetName)
 	}
 	if statErr == nil {
 		executable, info, inspectErr := contracts.InspectFileAtRoot(
@@ -72,22 +75,29 @@ func mirrorToolProgram(program isolatedProgram) (isolatedProgram, error) {
 		)
 		if inspectErr == nil && executable != nil && info.Mode().IsRegular() {
 			_ = executable.Close()
-			return mirrored, nil
+			touchToolCache(mirrored.root)
+			useLease, leaseErr := contracts.AcquireSharedFileLockInDirectory(
+				cacheRoot, sandboxUseLockName(key[:16]), 30*time.Second,
+			)
+			if leaseErr != nil {
+				return isolatedProgram{}, nil, leaseErr
+			}
+			return mirrored, useLease, nil
 		}
 		if inspectErr != nil && !os.IsNotExist(inspectErr) {
-			return isolatedProgram{}, fmt.Errorf("无法检查工具缓存：%w", inspectErr)
+			return isolatedProgram{}, nil, fmt.Errorf("无法检查工具缓存：%w", inspectErr)
 		}
 		if executable != nil {
 			_ = executable.Close()
 		}
-		return isolatedProgram{}, fmt.Errorf("工具缓存不完整：%s", mirrored.root)
+		return isolatedProgram{}, nil, fmt.Errorf("工具缓存不完整：%s", mirrored.root)
 	}
 	if !os.IsNotExist(statErr) {
-		return isolatedProgram{}, statErr
+		return isolatedProgram{}, nil, statErr
 	}
 	stageName, err := contracts.MkdirTempAtRoot(root, ".", stagePrefix)
 	if err != nil {
-		return isolatedProgram{}, err
+		return isolatedProgram{}, nil, err
 	}
 	stageRemoved := false
 	defer func() {
@@ -98,26 +108,38 @@ func mirrorToolProgram(program isolatedProgram) (isolatedProgram, error) {
 	stagePath := filepath.Join(cacheRoot, stageName)
 	stageRoot, err := contracts.OpenDirectoryRoot(stagePath, false)
 	if err != nil {
-		return isolatedProgram{}, err
+		return isolatedProgram{}, nil, err
 	}
 	copyErr := copyToolTree(program, stageRoot)
 	closeErr := stageRoot.Close()
 	if copyErr != nil {
-		return isolatedProgram{}, copyErr
+		return isolatedProgram{}, nil, copyErr
 	}
 	if closeErr != nil {
-		return isolatedProgram{}, closeErr
+		return isolatedProgram{}, nil, closeErr
 	}
 	if _, err := root.Lstat(targetName); err == nil {
-		return isolatedProgram{}, fmt.Errorf("工具缓存已存在：%s", targetName)
+		return isolatedProgram{}, nil, fmt.Errorf("工具缓存已存在：%s", targetName)
 	} else if !os.IsNotExist(err) {
-		return isolatedProgram{}, err
+		return isolatedProgram{}, nil, err
 	}
 	if err := contracts.ReplaceFileAtRoot(root, stageName, targetName); err != nil {
-		return isolatedProgram{}, fmt.Errorf("无法提交工具缓存：%w", err)
+		return isolatedProgram{}, nil, fmt.Errorf("无法提交工具缓存：%w", err)
 	}
 	stageRemoved = true
-	return mirrored, nil
+	touchToolCache(mirrored.root)
+	useLease, err := contracts.AcquireSharedFileLockInDirectory(
+		cacheRoot, sandboxUseLockName(key[:16]), 30*time.Second,
+	)
+	if err != nil {
+		return isolatedProgram{}, nil, err
+	}
+	return mirrored, useLease, nil
+}
+
+func touchToolCache(path string) {
+	now := time.Now()
+	_ = os.Chtimes(path, now, now)
 }
 
 func cleanupToolStages(cacheRoot, prefix string) error {

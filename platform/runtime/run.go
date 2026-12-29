@@ -155,7 +155,7 @@ func (run *Run) EvidencePath() string {
 }
 
 func existingResultDigest(runPath string) (string, error) {
-	state, err := readRunFileState(runPath, "result.json")
+	state, err := inspectRunFile(runPath, "result.json")
 	if err != nil {
 		return "", contracts.Errorf("无法读取运行结果：%v", err)
 	}
@@ -469,14 +469,15 @@ func (run *Run) snapshotLocked() (*RunSnapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	state, err := readRunFileState(run.Path, "result.json")
+	content, err := readRunFile(run.Path, "result.json", maxRunMetadataBytes)
 	if err != nil {
 		return nil, contracts.Errorf("无法读取运行结果：%v", err)
 	}
+	state := content.state
 	if !state.exists {
 		return nil, contracts.Errorf("无法读取运行结果：%v", os.ErrNotExist)
 	}
-	result, err := contracts.DecodeStrictObject(state.data)
+	result, err := contracts.DecodeStrictObject(content.data)
 	if err != nil {
 		return nil, contracts.Errorf("无法解析运行结果：%v", err)
 	}
@@ -553,14 +554,14 @@ func (run *Run) Result() (map[string]any, error) {
 }
 
 func readRunObject(runPath, relative string) (map[string]any, error) {
-	state, err := readRunFileState(runPath, relative)
+	content, err := readRunFile(runPath, relative, maxRunMetadataBytes)
 	if err != nil {
 		return nil, err
 	}
-	if !state.exists {
+	if !content.state.exists {
 		return nil, contracts.Errorf("无法读取 %s：%v", filepath.Join(runPath, relative), os.ErrNotExist)
 	}
-	value, err := contracts.DecodeStrictObject(state.data)
+	value, err := contracts.DecodeStrictObject(content.data)
 	if err != nil {
 		return nil, contracts.Errorf("无法读取 %s：%v", filepath.Join(runPath, relative), err)
 	}
@@ -849,25 +850,25 @@ func (run *Run) hasEvidence(ref any, pending map[string]bool) bool {
 }
 
 func previousResultArchiveChange(runPath string) (*runFileChange, error) {
-	state, err := readRunFileState(runPath, "result.json")
+	content, err := readRunFile(runPath, "result.json", maxRunMetadataBytes)
 	if err != nil {
 		return nil, contracts.Errorf("无法读取上一版运行结果：%v", err)
 	}
-	if !state.exists {
+	if !content.state.exists {
 		return nil, nil
 	}
-	relative := ".result-history/" + contracts.SHA256Bytes(state.data) + ".json"
-	archive, err := readRunFileState(runPath, relative)
+	relative := ".result-history/" + content.state.digest + ".json"
+	archive, err := inspectRunFile(runPath, relative)
 	if err != nil {
 		return nil, err
 	}
 	if archive.exists {
-		if archive.digest != state.digest {
+		if archive.digest != content.state.digest {
 			return nil, contracts.Errorf("已有结果归档与上一版运行结果不一致：%s", relative)
 		}
 		return nil, nil
 	}
-	return &runFileChange{Path: relative, Data: state.data, Mode: 0o644}, nil
+	return &runFileChange{Path: relative, Data: content.data, Mode: 0o644}, nil
 }
 
 func SaveFeedback(repoRoot, runID, comment, expected, reason string, details map[string]any) (string, error) {

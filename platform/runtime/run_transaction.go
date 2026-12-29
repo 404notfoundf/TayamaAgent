@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"io/fs"
@@ -15,9 +17,11 @@ import (
 )
 
 const (
-	runTransactionSchemaVersion = 1
-	runTransactionFileName      = ".tayama-run-transaction.json"
-	runBackupPrefix             = ".tayama-run-backup-"
+	runTransactionSchemaVersion       = 1
+	runTransactionFileName            = ".tayama-run-transaction.json"
+	runBackupPrefix                   = ".tayama-run-backup-"
+	maxRunMetadataBytes         int64 = 4 << 20
+	maxRunRestoreBytes          int64 = 64 << 20
 )
 
 type runTransaction struct {
@@ -58,9 +62,14 @@ type runTransactionWrite struct {
 
 type runFileState struct {
 	exists bool
-	data   []byte
+	size   int64
 	mode   os.FileMode
 	digest string
+}
+
+type runFileContent struct {
+	state runFileState
+	data  []byte
 }
 
 func runTransactionPath(runPath string) string {
@@ -129,50 +138,105 @@ func normalizeRunFilePath(runPath, raw string) (string, string, error) {
 	return clean, target, nil
 }
 
-func readRunFileStateAtRoot(root *os.Root, relative string) (runFileState, error) {
+func openRunRegularFileAtRoot(root *os.Root, relative string) (*os.File, os.FileInfo, error) {
 	clean, err := cleanRunFilePath(relative)
 	if err != nil {
-		return runFileState{}, err
+		return nil, nil, err
 	}
 	file, info, err := contracts.InspectFileAtRoot(root, filepath.FromSlash(clean))
+	if err != nil {
+		return nil, nil, err
+	}
+	if file == nil || !info.Mode().IsRegular() {
+		return nil, nil, contracts.Errorf("运行文件不是普通文件：%s", clean)
+	}
+	return file, info, nil
+}
+
+func inspectRunFileAtRoot(root *os.Root, relative string) (runFileState, error) {
+	file, info, err := openRunRegularFileAtRoot(root, relative)
 	if os.IsNotExist(err) {
 		return runFileState{}, nil
 	}
 	if err != nil {
-		return runFileState{}, contracts.Errorf("无法检查运行文件 %s：%v", clean, err)
-	}
-	if file == nil || !info.Mode().IsRegular() {
-		return runFileState{}, contracts.Errorf("运行文件不是普通文件：%s", clean)
+		return runFileState{}, contracts.Errorf("无法检查运行文件 %s：%v", relative, err)
 	}
 	defer file.Close()
-	data, err := io.ReadAll(file)
-	if err != nil {
-		return runFileState{}, contracts.Errorf("无法读取运行文件 %s：%v", clean, err)
+	digest := sha256.New()
+	if _, err := io.Copy(digest, file); err != nil {
+		return runFileState{}, contracts.Errorf("无法读取运行文件 %s：%v", relative, err)
 	}
 	return runFileState{
-		exists: true, data: data, mode: info.Mode().Perm(), digest: contracts.SHA256Bytes(data),
+		exists: true, size: info.Size(), mode: info.Mode().Perm(),
+		digest: hex.EncodeToString(digest.Sum(nil)),
 	}, nil
 }
 
-func readRunFileState(runPath, relative string) (runFileState, error) {
+func readRunFileAtRoot(root *os.Root, relative string, maxBytes int64) (runFileContent, error) {
+	if maxBytes < 0 {
+		return runFileContent{}, contracts.Errorf("运行文件读取上限不能为负数")
+	}
+	file, info, err := openRunRegularFileAtRoot(root, relative)
+	if os.IsNotExist(err) {
+		return runFileContent{}, nil
+	}
+	if err != nil {
+		return runFileContent{}, contracts.Errorf("无法读取运行文件 %s：%v", relative, err)
+	}
+	defer file.Close()
+	if info.Size() > maxBytes {
+		return runFileContent{}, contracts.Errorf(
+			"运行文件 %s 超过大小上限 %d 字节", relative, maxBytes,
+		)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxBytes+1))
+	if err != nil {
+		return runFileContent{}, contracts.Errorf("无法读取运行文件 %s：%v", relative, err)
+	}
+	if int64(len(data)) > maxBytes {
+		return runFileContent{}, contracts.Errorf(
+			"运行文件 %s 超过大小上限 %d 字节", relative, maxBytes,
+		)
+	}
+	return runFileContent{
+		state: runFileState{
+			exists: true, size: int64(len(data)), mode: info.Mode().Perm(),
+			digest: contracts.SHA256Bytes(data),
+		},
+		data: data,
+	}, nil
+}
+
+func inspectRunFile(runPath, relative string) (runFileState, error) {
 	root, err := contracts.OpenDirectoryRoot(runPath, false)
 	if err != nil {
 		return runFileState{}, contracts.Errorf("无法打开运行目录：%v", err)
 	}
 	defer root.Close()
-	return readRunFileStateAtRoot(root, relative)
+	return inspectRunFileAtRoot(root, relative)
+}
+
+func readRunFile(runPath, relative string, maxBytes int64) (runFileContent, error) {
+	root, err := contracts.OpenDirectoryRoot(runPath, false)
+	if err != nil {
+		return runFileContent{}, contracts.Errorf("无法打开运行目录：%v", err)
+	}
+	defer root.Close()
+	return readRunFileAtRoot(root, relative, maxBytes)
 }
 
 func readRunIntegrityManifest(root *os.Root) (contracts.IntegrityManifest, error) {
-	state, err := readRunFileStateAtRoot(root, contracts.IntegrityFileName)
+	content, err := readRunFileAtRoot(
+		root, contracts.IntegrityFileName, maxRunMetadataBytes,
+	)
 	if err != nil {
 		return contracts.IntegrityManifest{}, contracts.Errorf("无法读取运行完整性清单：%v", err)
 	}
-	if !state.exists {
+	if !content.state.exists {
 		return contracts.IntegrityManifest{}, contracts.Errorf("无法读取运行完整性清单：%v", os.ErrNotExist)
 	}
 	var manifest contracts.IntegrityManifest
-	decoder := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(state.data, []byte{0xef, 0xbb, 0xbf})))
+	decoder := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(content.data, []byte{0xef, 0xbb, 0xbf})))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&manifest); err != nil {
 		return contracts.IntegrityManifest{}, contracts.Errorf("运行完整性清单无效：%v", err)
@@ -266,7 +330,7 @@ func currentMutableRunDigests(root *os.Root) (map[string]string, error) {
 	} else if !os.IsNotExist(err) {
 		return nil, contracts.Errorf("无法检查运行证据目录：%v", err)
 	}
-	patchState, err := readRunFileStateAtRoot(root, "patch.diff")
+	patchState, err := inspectRunFileAtRoot(root, "patch.diff")
 	if err != nil {
 		return nil, err
 	}
@@ -276,7 +340,12 @@ func currentMutableRunDigests(root *os.Root) (map[string]string, error) {
 	return result, nil
 }
 
-func writeRunBackup(runPath string, data []byte) (string, error) {
+func writeRunBackup(root *os.Root, runPath, relative, expectedDigest string) (string, error) {
+	source, _, err := openRunRegularFileAtRoot(root, relative)
+	if err != nil {
+		return "", contracts.Errorf("无法打开运行事务备份来源 %s：%v", relative, err)
+	}
+	defer source.Close()
 	handle, err := os.CreateTemp(runPath, runBackupPrefix+"*")
 	if err != nil {
 		return "", contracts.Errorf("无法创建运行事务备份：%v", err)
@@ -292,21 +361,19 @@ func writeRunBackup(runPath string, data []byte) (string, error) {
 	if err := handle.Chmod(0o600); err != nil {
 		return "", err
 	}
-	if _, err := handle.Write(data); err != nil {
+	digest := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(handle, digest), source); err != nil {
 		return "", err
+	}
+	actualDigest := hex.EncodeToString(digest.Sum(nil))
+	if actualDigest != expectedDigest {
+		return "", contracts.Errorf("运行事务备份来源在复制期间发生变化：%s", relative)
 	}
 	if err := handle.Sync(); err != nil {
 		return "", err
 	}
 	if err := handle.Close(); err != nil {
 		return "", err
-	}
-	digest, err := contracts.FileSHA256(handle.Name())
-	if err != nil {
-		return "", err
-	}
-	if digest != contracts.SHA256Bytes(data) {
-		return "", contracts.Errorf("运行事务备份摘要不一致")
 	}
 	committed = true
 	return name, nil
@@ -334,14 +401,16 @@ func writeRunTransactionJournal(runPath string, transaction runTransaction) erro
 
 func readRunTransactionJournal(root *os.Root, runPath string) (runTransaction, error) {
 	var transaction runTransaction
-	state, err := readRunFileStateAtRoot(root, runTransactionFileName)
+	content, err := readRunFileAtRoot(
+		root, runTransactionFileName, maxRunMetadataBytes,
+	)
 	if err != nil {
 		return transaction, err
 	}
-	if !state.exists {
+	if !content.state.exists {
 		return transaction, os.ErrNotExist
 	}
-	decoder := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(state.data, []byte{0xef, 0xbb, 0xbf})))
+	decoder := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(content.data, []byte{0xef, 0xbb, 0xbf})))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&transaction); err != nil {
 		return transaction, contracts.Errorf("运行事务日志无效：%v", err)
@@ -477,10 +546,17 @@ func beginRunTransaction(runPath string, changes []runFileChange) (runTransactio
 		Path: contracts.IntegrityFileName, Data: manifest, Mode: 0o644,
 	})
 	for index, write := range writes {
-		state, err := readRunFileStateAtRoot(root, write.Path)
+		state, err := inspectRunFileAtRoot(root, write.Path)
 		if err != nil {
 			_ = cleanupRunBackups(root, &transaction)
 			return transaction, nil, err
+		}
+		if state.exists && state.size > maxRunRestoreBytes {
+			_ = cleanupRunBackups(root, &transaction)
+			return transaction, nil, contracts.Errorf(
+				"运行事务不能备份超过 %d 字节的文件：%s",
+				maxRunRestoreBytes, write.Path,
+			)
 		}
 		mode := write.Mode
 		if state.exists && state.mode != 0 {
@@ -491,7 +567,7 @@ func beginRunTransaction(runPath string, changes []runFileChange) (runTransactio
 			AfterSHA256: contracts.SHA256Bytes(write.Data), Mode: uint32(mode.Perm()),
 		}
 		if state.exists {
-			backup, err := writeRunBackup(runPath, state.data)
+			backup, err := writeRunBackup(root, runPath, write.Path, state.digest)
 			if err != nil {
 				_ = cleanupRunBackups(root, &transaction)
 				return transaction, nil, err
@@ -518,21 +594,51 @@ func sameRunFileState(state runFileState, exists bool, digest string) bool {
 }
 
 func readRunBackup(root *os.Root, entry runTransactionEntry) ([]byte, error) {
-	if entry.Backup == "" || entry.Backup != filepath.Base(entry.Backup) ||
-		!strings.HasPrefix(entry.Backup, runBackupPrefix) {
-		return nil, contracts.Errorf("运行事务备份路径无效：%s", entry.Path)
+	if err := validateRunBackupEntry(entry); err != nil {
+		return nil, err
 	}
-	state, err := readRunFileStateAtRoot(root, entry.Backup)
+	content, err := readRunFileAtRoot(root, entry.Backup, maxRunRestoreBytes)
 	if err != nil {
 		return nil, contracts.Errorf("无法读取运行事务备份 %s：%v", entry.Path, err)
 	}
-	if !state.exists {
+	if !content.state.exists {
 		return nil, contracts.Errorf("无法读取运行事务备份 %s：%v", entry.Path, os.ErrNotExist)
 	}
-	if state.digest != entry.BeforeSHA256 {
+	if content.state.digest != entry.BeforeSHA256 {
 		return nil, contracts.Errorf("运行事务备份摘要不一致：%s", entry.Path)
 	}
-	return state.data, nil
+	return content.data, nil
+}
+
+func inspectRunBackup(root *os.Root, entry runTransactionEntry) (runFileState, error) {
+	if err := validateRunBackupEntry(entry); err != nil {
+		return runFileState{}, err
+	}
+	state, err := inspectRunFileAtRoot(root, entry.Backup)
+	if err != nil {
+		return runFileState{}, contracts.Errorf("无法读取运行事务备份 %s：%v", entry.Path, err)
+	}
+	if !state.exists {
+		return runFileState{}, contracts.Errorf("无法读取运行事务备份 %s：%v", entry.Path, os.ErrNotExist)
+	}
+	if state.digest != entry.BeforeSHA256 {
+		return runFileState{}, contracts.Errorf("运行事务备份摘要不一致：%s", entry.Path)
+	}
+	if state.size > maxRunRestoreBytes {
+		return runFileState{}, contracts.Errorf(
+			"运行事务备份 %s 超过恢复大小上限 %d 字节",
+			entry.Path, maxRunRestoreBytes,
+		)
+	}
+	return state, nil
+}
+
+func validateRunBackupEntry(entry runTransactionEntry) error {
+	if entry.Backup == "" || entry.Backup != filepath.Base(entry.Backup) ||
+		!strings.HasPrefix(entry.Backup, runBackupPrefix) {
+		return contracts.Errorf("运行事务备份路径无效：%s", entry.Path)
+	}
+	return nil
 }
 
 func finishRunTransactionAtRoot(root *os.Root, transaction *runTransaction) error {
@@ -572,7 +678,6 @@ func recoverRunTransactionAtRoot(root *os.Root, runPath string) error {
 	type rollbackAction struct {
 		entry  runTransactionEntry
 		target string
-		data   []byte
 	}
 	actions := []rollbackAction{}
 	conflicts := []string{}
@@ -582,7 +687,7 @@ func recoverRunTransactionAtRoot(root *os.Root, runPath string) error {
 			return pathErr
 		}
 		target := filepath.Join(runPath, filepath.FromSlash(clean))
-		state, stateErr := readRunFileStateAtRoot(root, entry.Path)
+		state, stateErr := inspectRunFileAtRoot(root, entry.Path)
 		if stateErr != nil {
 			return stateErr
 		}
@@ -601,8 +706,7 @@ func recoverRunTransactionAtRoot(root *os.Root, runPath string) error {
 			}
 			action := rollbackAction{entry: entry, target: target}
 			if entry.Existed {
-				action.data, err = readRunBackup(root, entry)
-				if err != nil {
+				if _, err := inspectRunBackup(root, entry); err != nil {
 					return err
 				}
 			}
@@ -625,7 +729,12 @@ func recoverRunTransactionAtRoot(root *os.Root, runPath string) error {
 	for index := len(actions) - 1; index >= 0; index-- {
 		action := actions[index]
 		if action.entry.Existed {
-			if err := contracts.WriteFileAtomic(action.target, action.data, os.FileMode(action.entry.Mode)); err != nil {
+			data, err := readRunBackup(root, action.entry)
+			if err != nil {
+				return contracts.Errorf("恢复运行文件 %s 失败：%v；事务日志已保留",
+					action.entry.Path, err)
+			}
+			if err := contracts.WriteFileAtomic(action.target, data, os.FileMode(action.entry.Mode)); err != nil {
 				return contracts.Errorf("恢复运行文件 %s 失败：%v；事务日志已保留",
 					action.entry.Path, err)
 			}
