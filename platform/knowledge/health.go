@@ -92,14 +92,16 @@ func Health(root string) (Result, error) {
 		if extension != ".md" && extension != ".yml" && extension != ".yaml" {
 			return nil
 		}
-		data, readErr := os.ReadFile(path)
-		if readErr != nil {
+		text, exists, readErr := readKnowledgeFile(root, name)
+		if readErr != nil || !exists {
+			if readErr == nil {
+				readErr = contracts.Errorf("知识文件不存在")
+			}
 			result.Conflicts = append(result.Conflicts, Conflict{
 				Code: "read_failed", Path: name, Message: readErr.Error(),
 			})
 			return nil
 		}
-		text := normalizeNewlines(string(data))
 		if contracts.ContainsCredential(text) {
 			result.Conflicts = append(result.Conflicts, Conflict{
 				Code: "credential_detected", Path: name, Message: "知识文件包含疑似凭据",

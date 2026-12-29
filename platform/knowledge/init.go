@@ -129,11 +129,10 @@ func repositoryRoot(explicit string) (string, error) {
 
 func projectOverview(root string) (string, string) {
 	title := filepath.Base(root)
-	data, err := os.ReadFile(filepath.Join(root, "README.md"))
-	if err != nil {
+	text, exists, err := readKnowledgeFile(root, "README.md")
+	if err != nil || !exists {
 		return title, "待负责人补充项目目标、用户和主要边界。"
 	}
-	text := normalizeNewlines(string(data))
 	for _, line := range strings.Split(text, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "# ") {
@@ -212,11 +211,11 @@ func discoverModules(root string) ([]moduleInfo, []string) {
 
 func moduleSummary(root, name string) string {
 	for _, candidate := range []string{name + "/README.md", filepath.ToSlash(filepath.Join(name, "README.md"))} {
-		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(candidate)))
-		if err != nil {
+		text, exists, err := readKnowledgeFile(root, candidate)
+		if err != nil || !exists {
 			continue
 		}
-		for _, line := range strings.Split(normalizeNewlines(string(data)), "\n") {
+		for _, line := range strings.Split(text, "\n") {
 			line = strings.TrimSpace(line)
 			if line != "" && !strings.HasPrefix(line, "#") && !strings.HasPrefix(line, "```") &&
 				!strings.HasPrefix(line, "<") {

@@ -91,9 +91,8 @@ func readApplyTransaction(root string) (applyTransaction, error) {
 
 func readApplyTransactionAtRoot(directory *os.Root, root string) (applyTransaction, error) {
 	var transaction applyTransaction
-	const maxTransactionBytes = int64(^uint64(0) >> 1)
 	data, truncated, err := contracts.ReadRegularFileAtRoot(
-		directory, applyTransactionRelative, maxTransactionBytes,
+		directory, applyTransactionRelative, maxApplyTransactionBytes,
 	)
 	if err != nil {
 		return transaction, err
@@ -118,9 +117,13 @@ func readApplyTransactionAtRoot(directory *os.Root, root string) (applyTransacti
 	return transaction, nil
 }
 
-func applyLockPath(root string) string {
+func applyLockPath(root string) (string, error) {
+	cache, err := contracts.CacheRoot()
+	if err != nil {
+		return "", contracts.Errorf("无法定位知识写回锁目录：%v", err)
+	}
 	digest := contracts.SHA256Bytes([]byte(root))
-	return filepath.Join(os.TempDir(), "tayama-knowledge-"+digest[:24]+".lock")
+	return filepath.Join(cache, "locks", "knowledge", digest[:24]+".lock"), nil
 }
 
 func rollbackBackupsAtRoot(root *os.Root, backups []writeBackup, count int) []error {
@@ -295,9 +298,12 @@ func recoverApplyAtRoot(directory *os.Root, root string) error {
 }
 
 func LoadResult(path string) (Result, error) {
-	data, err := os.ReadFile(path)
+	data, truncated, err := contracts.ReadRegularFile(path, maxKnowledgeCandidateBytes)
 	if err != nil {
 		return Result{}, contracts.Errorf("无法读取知识候选：%v", err)
+	}
+	if truncated {
+		return Result{}, contracts.Errorf("知识候选超过 %d 字节大小上限", maxKnowledgeCandidateBytes)
 	}
 	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
 	var result Result
@@ -314,9 +320,12 @@ func LoadResult(path string) (Result, error) {
 }
 
 func LoadProposal(path string) (Proposal, error) {
-	data, err := os.ReadFile(path)
+	data, truncated, err := contracts.ReadRegularFile(path, maxKnowledgeCandidateBytes)
 	if err != nil {
 		return Proposal{}, contracts.Errorf("无法读取知识候选：%v", err)
+	}
+	if truncated {
+		return Proposal{}, contracts.Errorf("知识候选超过 %d 字节大小上限", maxKnowledgeCandidateBytes)
 	}
 	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
 	var proposal Proposal
@@ -353,7 +362,11 @@ func apply(root string, result Result, runID, previousRunID string) (ApplyResult
 	if err != nil {
 		return ApplyResult{}, err
 	}
-	lock, err := contracts.AcquireFileLock(applyLockPath(root), 10*time.Second)
+	lockPath, err := applyLockPath(root)
+	if err != nil {
+		return ApplyResult{}, err
+	}
+	lock, err := contracts.AcquireFileLock(lockPath, 10*time.Second)
 	if err != nil {
 		return ApplyResult{}, contracts.Errorf("无法锁定知识写回：%v", err)
 	}
@@ -522,7 +535,11 @@ func RecoverRunApplication(root string, complete func(RunApplication) error) err
 	if err != nil {
 		return err
 	}
-	lock, err := contracts.AcquireFileLock(applyLockPath(root), 10*time.Second)
+	lockPath, err := applyLockPath(root)
+	if err != nil {
+		return err
+	}
+	lock, err := contracts.AcquireFileLock(lockPath, 10*time.Second)
 	if err != nil {
 		return contracts.Errorf("无法锁定知识写回：%v", err)
 	}
@@ -581,7 +598,11 @@ func CompleteRunApplication(root, runID string) error {
 	if err != nil {
 		return err
 	}
-	lock, err := contracts.AcquireFileLock(applyLockPath(root), 10*time.Second)
+	lockPath, err := applyLockPath(root)
+	if err != nil {
+		return err
+	}
+	lock, err := contracts.AcquireFileLock(lockPath, 10*time.Second)
 	if err != nil {
 		return contracts.Errorf("无法锁定知识写回：%v", err)
 	}

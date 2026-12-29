@@ -284,6 +284,29 @@ func TestKnowledgePathsRejectDirectorySymlinksInsideRepository(t *testing.T) {
 	}
 }
 
+func TestHealthRejectsOversizedKnowledgeFile(t *testing.T) {
+	repo := t.TempDir()
+	writeTestFile(t, repo, "README.md", "# Root\n")
+	writeTestFile(t, repo, "AGENTS.md", "# Agent\n")
+	writeTestFile(t, repo, "knowledge/README.md", "# Knowledge\n")
+	writeTestFile(t, repo, "knowledge/map.yml", "version: 1\nrules: []\n")
+	writeTestFile(t, repo, "knowledge/docs/architecture.md", "# Architecture\n")
+	path := filepath.Join(repo, "knowledge", "oversized.md")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, maxKnowledgeFileBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Health(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasConflict(result, "read_failed") {
+		t.Fatalf("健康检查应拒绝超限知识文件：%+v", result.Conflicts)
+	}
+}
+
 func hasConflict(result Result, code string) bool {
 	for _, conflict := range result.Conflicts {
 		if conflict.Code == code {

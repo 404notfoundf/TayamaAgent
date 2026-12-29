@@ -83,6 +83,37 @@ func TestRecoverApplyRejectsTamperedBackupContent(t *testing.T) {
 	}
 }
 
+func TestKnowledgeCandidateAndTransactionReadsAreBounded(t *testing.T) {
+	root := t.TempDir()
+	candidate := filepath.Join(root, "result.json")
+	if err := os.WriteFile(candidate, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(candidate, maxKnowledgeCandidateBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadResult(candidate); err == nil || !strings.Contains(err.Error(), "大小上限") {
+		t.Fatalf("超限知识候选应被拒绝：%v", err)
+	}
+	if _, err := LoadProposal(candidate); err == nil || !strings.Contains(err.Error(), "大小上限") {
+		t.Fatalf("超限知识提案应被拒绝：%v", err)
+	}
+
+	transaction := applyTransactionPath(root)
+	if err := os.MkdirAll(filepath.Dir(transaction), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(transaction, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(transaction, maxApplyTransactionBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readApplyTransaction(root); err == nil || !strings.Contains(err.Error(), "大小上限") {
+		t.Fatalf("超限事务日志应被拒绝：%v", err)
+	}
+}
+
 func TestRecoverRunApplicationFinalizesRollbackAfterCrash(t *testing.T) {
 	root := t.TempDir()
 	existing, created := interruptedTransaction(t, root, RunApplicationApplying)
@@ -243,7 +274,11 @@ func TestApplyWaitsForRepositoryKnowledgeLock(t *testing.T) {
 			AfterSHA256: digestText(normalizeNewlines(content)),
 		}},
 	}
-	lock, err := contracts.AcquireFileLock(applyLockPath(repo), time.Second)
+	lockPath, err := applyLockPath(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := contracts.AcquireFileLock(lockPath, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,6 +303,19 @@ func TestApplyWaitsForRepositoryKnowledgeLock(t *testing.T) {
 	}
 	if time.Since(started) < 100*time.Millisecond {
 		t.Fatal("Apply 没有等待写回锁释放")
+	}
+}
+
+func TestKnowledgeLockUsesCacheRoot(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv(contracts.CacheDirEnv, cache)
+	path, err := applyLockPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := filepath.Join(cache, "locks", "knowledge") + string(filepath.Separator)
+	if !strings.HasPrefix(path, expected) {
+		t.Fatalf("知识写回锁未位于统一缓存根目录：%s", path)
 	}
 }
 

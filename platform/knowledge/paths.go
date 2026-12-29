@@ -10,7 +10,11 @@ import (
 	"tayamaagent.local/platform/contracts"
 )
 
-const maxKnowledgeFileBytes = 2 * 1024 * 1024
+const (
+	maxKnowledgeFileBytes      = 2 * 1024 * 1024
+	maxKnowledgeCandidateBytes = 16 << 20
+	maxApplyTransactionBytes   = 64 << 20
+)
 
 func normalizeRelativePath(raw string) (string, error) {
 	text := strings.TrimSpace(strings.ReplaceAll(raw, `\`, "/"))

@@ -29,16 +29,15 @@ func Distill(root, sessionPath string, proposal *Proposal) (Result, error) {
 	if err != nil {
 		return result, contracts.Errorf("无法定位会话文件：%v", err)
 	}
-	info, err := os.Stat(sessionTarget)
-	if err != nil || !info.Mode().IsRegular() {
+	sessionBody, truncated, err := contracts.ReadRegularFile(sessionTarget, maxSessionBytes)
+	if os.IsNotExist(err) {
 		return result, contracts.Errorf("会话文件不存在或不是普通文件：%s", sessionPath)
 	}
-	if info.Size() > maxSessionBytes {
-		return result, contracts.Errorf("会话文件过大：%s", sessionPath)
-	}
-	sessionBody, err := os.ReadFile(sessionTarget)
 	if err != nil {
 		return result, contracts.Errorf("无法读取会话文件：%v", err)
+	}
+	if truncated {
+		return result, contracts.Errorf("会话文件过大：%s", sessionPath)
 	}
 	sessionText := normalizeNewlines(string(sessionBody))
 	sessionEvidence := "session:" + digestText(sessionText)
@@ -188,12 +187,11 @@ func validateEvidence(root string, sessionLines int, raw string) error {
 	if err != nil {
 		return contracts.Errorf("证据路径无效：%s", evidence)
 	}
-	target, err := safeTarget(root, relative)
+	text, exists, err := readKnowledgeFile(root, relative)
 	if err != nil {
-		return err
+		return contracts.Errorf("无法读取证据 %s：%v", evidence, err)
 	}
-	info, err := os.Stat(target)
-	if err != nil || !info.Mode().IsRegular() {
+	if !exists {
 		return contracts.Errorf("证据文件不存在：%s", evidence)
 	}
 	if len(parts) != 2 {
@@ -203,11 +201,7 @@ func validateEvidence(root string, sessionLines int, raw string) error {
 	if err != nil || line < 1 {
 		return contracts.Errorf("证据行号无效：%s", evidence)
 	}
-	data, err := os.ReadFile(target)
-	if err != nil {
-		return contracts.Errorf("无法读取证据 %s：%v", evidence, err)
-	}
-	if line > len(textLines(string(data))) {
+	if line > len(textLines(text)) {
 		return contracts.Errorf("证据行号超出文件：%s", evidence)
 	}
 	return nil
@@ -230,8 +224,12 @@ func duplicateInKnowledge(root, statement string) bool {
 		if entry.IsDir() || strings.ToLower(filepath.Ext(entry.Name())) != ".md" {
 			return nil
 		}
-		data, readErr := os.ReadFile(path)
-		if readErr == nil && strings.Contains(normalizeStatement(string(data)), needle) {
+		relative, relativeErr := filepath.Rel(root, path)
+		if relativeErr != nil {
+			return nil
+		}
+		text, exists, readErr := readKnowledgeFile(root, filepath.ToSlash(relative))
+		if readErr == nil && exists && strings.Contains(normalizeStatement(text), needle) {
 			found = true
 			return filepath.SkipAll
 		}
