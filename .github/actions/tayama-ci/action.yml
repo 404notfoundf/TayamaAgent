@@ -301,6 +301,7 @@ runs:
           ${{ steps.handoff.outputs.workflow_dir }}
           ${{ steps.handoff.outputs.gate_run_dir }}
         if-no-files-found: error
+        include-hidden-files: true
         retention-days: ${{ steps.handoff.outputs.retention_days }}
 
     - name: Upload final review or release evidence
@@ -310,4 +311,5 @@ runs:
         name: ${{ steps.gate_linux.outputs.artifact_name || steps.gate_windows.outputs.artifact_name }}
         path: ${{ steps.gate_linux.outputs.run_dir || steps.gate_windows.outputs.run_dir }}
         if-no-files-found: error
+        include-hidden-files: true
         retention-days: ${{ inputs.retention-days }}

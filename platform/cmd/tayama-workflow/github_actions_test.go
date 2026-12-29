@@ -72,6 +72,9 @@ func TestGitHubCompositeActionContract(t *testing.T) {
 	if !steps["actions/github-script@v7"] || !steps["actions/upload-artifact@v4"] {
 		t.Fatalf("Action 缺少交接解析或证据上传步骤：%v", steps)
 	}
+	if strings.Count(body, "include-hidden-files: true") != 2 {
+		t.Fatal("Action 上传运行证据时必须包含隐藏文件，避免 .github 回放文件丢失")
+	}
 	if strings.Contains(body, "pull_request_target") {
 		t.Fatal("Action 不能要求 pull_request_target")
 	}
