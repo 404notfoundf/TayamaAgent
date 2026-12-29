@@ -56,7 +56,7 @@ func TestUnixSandboxBindsOnlyRequestedBroadRootExecutable(t *testing.T) {
 			t.Fatalf("sandbox mounted all of /tmp: %v", arguments[index:index+3])
 		}
 		if arguments[index] == "--perms" && arguments[index+1] == "0755" &&
-			arguments[index+2] == "--ro-bind-data" && arguments[index+3] == "3" &&
+			arguments[index+2] == "--file" && arguments[index+3] == "3" &&
 			arguments[index+4] == tool {
 			found = true
 		}

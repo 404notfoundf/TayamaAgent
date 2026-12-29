@@ -72,7 +72,7 @@ func unixSandboxArgumentsWithFiles(
 		arguments = append(
 			arguments,
 			"--perms", fmt.Sprintf("%04o", file.Mode.Perm()),
-			"--ro-bind-data", strconv.Itoa(file.Descriptor), file.Path,
+			"--file", strconv.Itoa(file.Descriptor), file.Path,
 		)
 	}
 	arguments = append(arguments, "--proc", "/proc", "--dev", "/dev")
