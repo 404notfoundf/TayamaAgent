@@ -1,11 +1,6 @@
 package runtime
 
-import (
-	"fmt"
-	"os"
-	"path"
-	"strconv"
-)
+import "path"
 
 const unixSandboxTempRoot = "/tmp/tayama-sandbox"
 
@@ -21,29 +16,15 @@ func unixSandboxArguments(workspace, tempRoot string, readRoots []string) []stri
 	return unixSandboxArgumentsWithFiles(workspace, tempRoot, readRoots, nil)
 }
 
-type unixSandboxFileMount struct {
-	Path       string
-	Descriptor int
-	Mode       os.FileMode
-}
-
 func unixSandboxArgumentsWithFiles(
 	workspace, tempRoot string,
 	readRoots []string,
-	readFiles []unixSandboxFileMount,
+	readFiles []string,
 ) []string {
 	arguments := []string{
 		"--die-with-parent",
 		"--new-session",
 		"--unshare-all",
-	}
-	for _, root := range readRoots {
-		if root != "" && root != "/" && path.Clean(root) == root {
-			for _, directory := range append(missingPathParents(root), root) {
-				arguments = append(arguments, "--dir", directory)
-			}
-			arguments = append(arguments, "--ro-bind", root, root)
-		}
 	}
 	arguments = append(arguments,
 		"--dir", "/etc",
@@ -59,21 +40,22 @@ func unixSandboxArgumentsWithFiles(
 		directory := path.Join(tempRoot, name)
 		arguments = append(arguments, "--dir", directory)
 	}
+	for _, root := range readRoots {
+		if root != "" && root != "/" && path.Clean(root) == root {
+			for _, directory := range append(missingPathParents(root), root) {
+				arguments = append(arguments, "--dir", directory)
+			}
+			arguments = append(arguments, "--ro-bind", root, root)
+		}
+	}
 	for _, file := range readFiles {
-		if file.Path == "" || file.Path == "/" || path.Clean(file.Path) != file.Path {
+		if file == "" || file == "/" || path.Clean(file) != file {
 			continue
 		}
-		for _, directory := range missingPathParents(file.Path) {
+		for _, directory := range missingPathParents(file) {
 			arguments = append(arguments, "--dir", directory)
 		}
-		if file.Mode.Perm() == 0 {
-			file.Mode = 0o500
-		}
-		arguments = append(
-			arguments,
-			"--perms", fmt.Sprintf("%04o", file.Mode.Perm()),
-			"--file", strconv.Itoa(file.Descriptor), file.Path,
-		)
+		arguments = append(arguments, "--ro-bind", file, file)
 	}
 	arguments = append(arguments, "--proc", "/proc", "--dev", "/dev")
 	for _, directory := range missingPathParents(workspace) {

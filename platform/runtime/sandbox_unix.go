@@ -47,25 +47,17 @@ func runIsolatedCommand(command, cwd string, timeout float64) CommandResult {
 	if err != nil {
 		return isolationUnavailable(err)
 	}
-	fileMounts, files, err := openUnixSandboxFiles(readFiles)
-	if err != nil {
-		return isolationUnavailable(err)
-	}
-	defer closeFiles(files)
 	bubblewrap, err := exec.LookPath("bwrap")
 	if err != nil {
 		return isolationUnavailable(fmt.Errorf("缺少 bubblewrap（bwrap）"))
 	}
-	arguments := unixSandboxArgumentsWithFiles(
-		workspace, unixSandboxTempRoot, readRoots, fileMounts,
-	)
+	arguments := unixSandboxArgumentsWithFiles(workspace, unixSandboxTempRoot, readRoots, readFiles)
 	arguments[len(arguments)-1] = command
 	ctx, cancel := context.WithTimeout(
 		context.Background(), time.Duration(timeout*float64(time.Second)),
 	)
 	defer cancel()
 	process := CommandContext(ctx, bubblewrap, arguments...)
-	process.ExtraFiles = files
 	process.Dir = workspace
 	process.Env = sandboxEnvironment(os.Environ(), unixSandboxTempRoot)
 	output := NewTailBuffer(maxCommandOutputBytes)
@@ -77,42 +69,6 @@ func runIsolatedCommand(command, cwd string, timeout float64) CommandResult {
 	waitErr := process.Wait()
 	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
 	return commandResult(command, timeout, waitErr, output.String(), timedOut)
-}
-
-func openUnixSandboxFiles(paths []string) ([]unixSandboxFileMount, []*os.File, error) {
-	mounts := make([]unixSandboxFileMount, 0, len(paths))
-	files := make([]*os.File, 0, len(paths))
-	for _, name := range paths {
-		file, err := os.Open(name)
-		if err != nil {
-			closeFiles(files)
-			return nil, nil, fmt.Errorf("无法打开隔离命令工具：%w", err)
-		}
-		info, err := file.Stat()
-		if err != nil {
-			file.Close()
-			closeFiles(files)
-			return nil, nil, fmt.Errorf("无法读取隔离命令工具属性：%w", err)
-		}
-		if !info.Mode().IsRegular() {
-			file.Close()
-			closeFiles(files)
-			return nil, nil, fmt.Errorf("隔离命令工具不是普通文件：%s", name)
-		}
-		files = append(files, file)
-		mounts = append(mounts, unixSandboxFileMount{
-			Path:       name,
-			Descriptor: 2 + len(files),
-			Mode:       info.Mode().Perm() | 0o500,
-		})
-	}
-	return mounts, files, nil
-}
-
-func closeFiles(files []*os.File) {
-	for _, file := range files {
-		_ = file.Close()
-	}
 }
 
 func unixSandboxReadRootsForCommand(command, workspace string) ([]string, []string, error) {

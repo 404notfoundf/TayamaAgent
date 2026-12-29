@@ -45,24 +45,36 @@ func TestUnixSandboxArgumentsRejectUncleanReadRoots(t *testing.T) {
 func TestUnixSandboxBindsOnlyRequestedBroadRootExecutable(t *testing.T) {
 	tool := "/tmp/runner/gate-test-tool"
 	arguments := unixSandboxArgumentsWithFiles(
-		"/workspace",
-		unixSandboxTempRoot,
-		[]string{"/usr"},
-		[]unixSandboxFileMount{{Path: tool, Descriptor: 3, Mode: 0o755}},
+		"/workspace", unixSandboxTempRoot, []string{"/usr"}, []string{tool},
 	)
 	found := false
-	for index := 0; index+4 < len(arguments); index++ {
+	for index := 0; index+2 < len(arguments); index++ {
 		if arguments[index] == "--ro-bind" && arguments[index+1] == "/tmp" {
 			t.Fatalf("sandbox mounted all of /tmp: %v", arguments[index:index+3])
 		}
-		if arguments[index] == "--perms" && arguments[index+1] == "0755" &&
-			arguments[index+2] == "--file" && arguments[index+3] == "3" &&
-			arguments[index+4] == tool {
+		if arguments[index] == "--ro-bind" && arguments[index+1] == tool && arguments[index+2] == tool {
 			found = true
 		}
 	}
 	if !found {
 		t.Fatalf("sandbox did not bind the requested executable: %v", arguments)
+	}
+}
+
+func TestUnixSandboxMountsToolsAfterReplacingTempRoot(t *testing.T) {
+	root := "/tmp/runner/tools"
+	arguments := unixSandboxArguments("/workspace", unixSandboxTempRoot, []string{root})
+	tmpfs, bind := -1, -1
+	for index := 0; index+2 < len(arguments); index++ {
+		if arguments[index] == "--tmpfs" && arguments[index+1] == "/tmp" {
+			tmpfs = index
+		}
+		if arguments[index] == "--ro-bind" && arguments[index+1] == root && arguments[index+2] == root {
+			bind = index
+		}
+	}
+	if tmpfs < 0 || bind < tmpfs {
+		t.Fatalf("工具挂载必须在 /tmp tmpfs 之后：%v", arguments)
 	}
 }
 
