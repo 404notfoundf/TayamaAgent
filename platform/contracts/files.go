@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 )
 
+const maxObjectBytes int64 = 16 << 20
+
 func ToSlash(path string) string {
 	return filepath.ToSlash(path)
 }
@@ -113,9 +115,12 @@ func WriteFileAtomic(path string, data []byte, mode os.FileMode) error {
 }
 
 func ReadObject(path string) (map[string]any, error) {
-	data, err := os.ReadFile(path)
+	data, truncated, err := ReadRegularFile(path, maxObjectBytes)
 	if err != nil {
 		return nil, Errorf("无法读取 %s：%v", path, err)
+	}
+	if truncated {
+		return nil, Errorf("无法读取 %s：文件超过 %d 字节大小上限", path, maxObjectBytes)
 	}
 	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
 	value, err := DecodeStrictObject(data)

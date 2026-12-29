@@ -38,6 +38,16 @@ func TestReadObjectAcceptsBOMAndWhitespace(t *testing.T) {
 	}
 }
 
+func TestReadObjectRejectsOversizedFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "object.json")
+	if err := os.WriteFile(path, []byte(`{"value":"`+strings.Repeat("x", int(maxObjectBytes))+`"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadObject(path); err == nil || !strings.Contains(err.Error(), "大小上限") {
+		t.Fatalf("超限 JSON 应被拒绝：%v", err)
+	}
+}
+
 func TestWriteRedactedJSONRedactsNestedStringValues(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "record.json")
 	if err := WriteRedactedJSON(path, map[string]any{

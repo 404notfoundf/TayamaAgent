@@ -3,4 +3,5 @@
 /gate-agent/tayama-gate
 /gate-agent/tayama-gate.exe
 /dist/
+/.tayama/
 /runs/

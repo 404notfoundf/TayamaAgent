@@ -78,6 +78,21 @@ func ReadRegularFileWithin(root, relative string, maxBytes int64) (data []byte, 
 	return ReadRegularFileAtRoot(directory, relative, maxBytes)
 }
 
+// ReadRegularFile reads at most maxBytes from a regular file without following
+// a symbolic link at the target path.
+func ReadRegularFile(path string, maxBytes int64) (data []byte, truncated bool, err error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return nil, false, err
+	}
+	directory, err := OpenDirectoryRoot(filepath.Dir(absolute), false)
+	if err != nil {
+		return nil, false, err
+	}
+	defer directory.Close()
+	return ReadRegularFileAtRoot(directory, filepath.Base(absolute), maxBytes)
+}
+
 // ReadRegularFileAtRoot reads at most maxBytes from a regular file confined to
 // an already opened root.
 func ReadRegularFileAtRoot(directory *os.Root, relative string, maxBytes int64) (data []byte, truncated bool, err error) {

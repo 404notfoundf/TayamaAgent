@@ -10,7 +10,19 @@ import (
 )
 
 func tryFileLock(file *os.File) (bool, error) {
-	err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+	return tryFileLockMode(file, true)
+}
+
+func trySharedFileLock(file *os.File) (bool, error) {
+	return tryFileLockMode(file, false)
+}
+
+func tryFileLockMode(file *os.File, exclusive bool) (bool, error) {
+	mode := unix.LOCK_SH
+	if exclusive {
+		mode = unix.LOCK_EX
+	}
+	err := unix.Flock(int(file.Fd()), mode|unix.LOCK_NB)
 	if err == nil {
 		return true, nil
 	}

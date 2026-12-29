@@ -1,6 +1,8 @@
 package contracts
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
@@ -56,12 +58,20 @@ func openLockFile(path string) (*os.File, error) {
 		return nil, err
 	}
 	defer directory.Close()
-	return OpenRegularFileAtRoot(
-		directory,
-		filepath.Base(absolute),
-		os.O_CREATE|os.O_RDWR,
-		0o600,
-	)
+	var openErr error
+	for range 8 {
+		var file *os.File
+		file, openErr = OpenRegularFileAtRoot(
+			directory,
+			filepath.Base(absolute),
+			os.O_CREATE|os.O_RDWR,
+			0o600,
+		)
+		if !errors.Is(openErr, fs.ErrExist) {
+			return file, openErr
+		}
+	}
+	return nil, openErr
 }
 
 func (lock *FileLock) Release() error {

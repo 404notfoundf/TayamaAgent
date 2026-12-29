@@ -10,10 +10,22 @@ import (
 )
 
 func tryFileLock(file *os.File) (bool, error) {
+	return tryFileLockMode(file, true)
+}
+
+func trySharedFileLock(file *os.File) (bool, error) {
+	return tryFileLockMode(file, false)
+}
+
+func tryFileLockMode(file *os.File, exclusive bool) (bool, error) {
 	overlapped := new(windows.Overlapped)
+	flags := uint32(windows.LOCKFILE_FAIL_IMMEDIATELY)
+	if exclusive {
+		flags |= windows.LOCKFILE_EXCLUSIVE_LOCK
+	}
 	err := windows.LockFileEx(
 		windows.Handle(file.Fd()),
-		windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY,
+		flags,
 		0,
 		1,
 		0,
