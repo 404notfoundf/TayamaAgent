@@ -205,6 +205,10 @@ func currentTransactionFileStateAtRoot(root *os.Root, relative string) (transact
 }
 
 func rollbackApplyLocked(root string, transaction applyTransaction) error {
+	root, err := repositoryRoot(root)
+	if err != nil {
+		return err
+	}
 	directory, err := contracts.OpenDirectoryRoot(root, false)
 	if err != nil {
 		return err
@@ -273,6 +277,10 @@ func rollbackApplyAtRoot(root *os.Root, transaction applyTransaction) error {
 }
 
 func recoverApplyLocked(root string) error {
+	root, err := repositoryRoot(root)
+	if err != nil {
+		return err
+	}
 	directory, err := contracts.OpenDirectoryRoot(root, false)
 	if err != nil {
 		return err
