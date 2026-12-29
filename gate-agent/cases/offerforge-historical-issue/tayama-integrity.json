@@ -4,7 +4,7 @@
     "created_at":  "2026-12-25T09:44:19+08:00",
     "files":  {
                   "base/gates/registry.yml":  "754421bdbb8c0d42074f77624a3c2b218fb299f383b521b219ba87ec8aff5e76",
-                  "base/git_sync.py":  "d62d80ab919c105bdbd7f8b9c6d5b33d7fba118ace37433215c927c9e9271b49",
+                  "base/git_sync.py":  "450f3208b861b70053cbfc5c12e2747cada4e2f2a21c854268ca1247265e7b69",
                   "base/README.md":  "081ff5e719a7343a13d5986585e0d752136b89b56ed66c34a21cb0a161c1792f",
                   "case.yml":  "47f6bfa7cb76b9611daf09f8ce906fadb4954a393240acb53dab4691ab1ea445",
                   "change/README.md":  "5528c50a22dc09818c11813a6e9bae2cb8bb63e7533ab37a5cb1465e91365107",

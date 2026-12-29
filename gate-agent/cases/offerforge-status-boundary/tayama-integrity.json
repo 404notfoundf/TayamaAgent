@@ -4,11 +4,11 @@
     "created_at":  "2026-12-25T09:44:19+08:00",
     "files":  {
                   "base/gates/registry.yml":  "99c7a4f58e2f98f73a186d11315e77eeef80e10ebd1a0420689f424d0948b6c0",
-                  "base/git_sync.py":  "5d0cb00c120096e6117b13735da351c26fa7fe1ab69c55174b033e962468d3f1",
-                  "base/server.py":  "894211aacb7eb2fee6bc4f52d7c2fd55b50c1cbfc28554aa38b5038f00428542",
-                  "base/tests/test_git_sync.py":  "8afc1543b4126cc4cd793e71ef726cde811324a319e7a11741cb3e9a7c676bf0",
+                  "base/git_sync.py":  "f5ce8b38f9820040bc8cfd0a451c309c48c55a27d84dc5100475d393b875564f",
+                  "base/server.py":  "afdeb944dca43c6d080f8c54558392f0949398c97ffc82eb1e39d7417b73ca6e",
+                  "base/tests/test_git_sync.py":  "5ec767a3fd26aebc014aa8ccf8dd5bc902d65608a491a6337f962f0f28f00696",
                   "case.yml":  "962ad856ac7a2d3e271e1bcb3bc4d87ba395a959f36f3531571ee888acd96c73",
-                  "change/git_sync.py":  "d62d80ab919c105bdbd7f8b9c6d5b33d7fba118ace37433215c927c9e9271b49",
+                  "change/git_sync.py":  "450f3208b861b70053cbfc5c12e2747cada4e2f2a21c854268ca1247265e7b69",
                   "grade.json":  "cb0fd44299cc222b748be4e123a9299aae2b8610c7c20059b047fed3eeccb62c",
                   "origin.json":  "bc7b485e8f6544461ec3621dcbae45ce5839e1ed05f6baadbe98fd8d54433024",
                   "review.json":  "9dd43661c170ffd25363cf039fd4c155a2a60c43528ada1fe256cd32e14946ff"
