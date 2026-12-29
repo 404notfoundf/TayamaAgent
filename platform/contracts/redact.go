@@ -44,7 +44,8 @@ func ContainsCredential(text string) bool {
 			continue
 		}
 		if credentialNonLiteralValue(parts[4]) || credentialPlaceholderName(parts[2]) ||
-			credentialVariableReference(parts[2], parts[4]) {
+			credentialVariableReference(parts[2], parts[4]) ||
+			credentialPermissionValue(parts[2], parts[4]) {
 			continue
 		}
 		value := strings.Trim(parts[4], `"'`)
@@ -80,7 +81,8 @@ func redactAssignments(text string) string {
 		}
 		value := parts[4]
 		if credentialNonLiteralValue(value) || credentialPlaceholderName(parts[2]) ||
-			credentialVariableReference(parts[2], value) {
+			credentialVariableReference(parts[2], value) ||
+			credentialPermissionValue(parts[2], value) {
 			return match
 		}
 		quote := ""
@@ -144,6 +146,18 @@ func credentialNonLiteralValue(value string) bool {
 		return true
 	}
 	return strings.HasPrefix(trimmed, "!")
+}
+
+func credentialPermissionValue(name, value string) bool {
+	if !strings.EqualFold(strings.TrimSpace(strings.Trim(name, `"'`)), "id-token") {
+		return false
+	}
+	switch strings.ToLower(strings.Trim(strings.TrimSpace(value), `"'`)) {
+	case "read", "write", "none":
+		return true
+	default:
+		return false
+	}
 }
 
 func credentialPlaceholderName(name string) bool {

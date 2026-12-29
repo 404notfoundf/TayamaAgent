@@ -188,6 +188,7 @@ func TestContainsCredential(t *testing.T) {
 		"rememberToken: false\nrememberToken = true",
 		`case "toggle-token": {`,
 		`{"showToken":false,"hasToken":false,"rememberToken":false}`,
+		"permissions:\n  id-token: write",
 	} {
 		if ContainsCredential(text) {
 			t.Fatalf("测试占位值不应阻断回放：%s", text)
@@ -204,6 +205,7 @@ func TestRedactionCoversPrefixedCredentialFields(t *testing.T) {
 		"const showToken = !state.showToken;\nshowToken: false",
 		"rememberToken: false\nrememberToken = true",
 		`case "toggle-token": {`,
+		"permissions:\n  id-token: write",
 	}, "\n")
 	redacted := RedactText(text)
 	for _, secret := range []string{"plainvalue"} {
@@ -222,6 +224,9 @@ func TestRedactionCoversPrefixedCredentialFields(t *testing.T) {
 	}
 	if !strings.Contains(redacted, `case "toggle-token": {`) {
 		t.Fatalf("Token 分支标签被误脱敏：%s", redacted)
+	}
+	if !strings.Contains(redacted, "permissions:\n  id-token: write") {
+		t.Fatalf("GitHub OIDC 权限被误脱敏：%s", redacted)
 	}
 	sensitive := RedactText(`rememberToken = "plainvalue"`)
 	if strings.Contains(sensitive, "plainvalue") || !strings.Contains(sensitive, "[REDACTED]") {
