@@ -62,6 +62,11 @@ type applyTransactionEntry struct {
 }
 
 func writeApplyTransaction(root string, transaction applyTransaction) error {
+	root, err := repositoryRoot(root)
+	if err != nil {
+		return err
+	}
+	transaction.Root = root
 	directory, err := contracts.OpenDirectoryRoot(root, false)
 	if err != nil {
 		return err
@@ -81,6 +86,10 @@ func writeApplyTransactionAtRoot(directory *os.Root, root string, transaction ap
 }
 
 func readApplyTransaction(root string) (applyTransaction, error) {
+	root, err := repositoryRoot(root)
+	if err != nil {
+		return applyTransaction{}, err
+	}
 	directory, err := contracts.OpenDirectoryRoot(root, false)
 	if err != nil {
 		return applyTransaction{}, err
@@ -118,6 +127,10 @@ func readApplyTransactionAtRoot(directory *os.Root, root string) (applyTransacti
 }
 
 func applyLockPath(root string) (string, error) {
+	root, err := repositoryRoot(root)
+	if err != nil {
+		return "", err
+	}
 	cache, err := contracts.CacheRoot()
 	if err != nil {
 		return "", contracts.Errorf("无法定位知识写回锁目录：%v", err)

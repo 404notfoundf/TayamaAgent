@@ -46,6 +46,18 @@ func resolveRoot(explicit string) (string, error) {
 }
 
 func isWithin(parent, target string) bool {
+	if absolute, err := filepath.Abs(parent); err == nil {
+		parent = absolute
+	}
+	if resolved, err := filepath.EvalSymlinks(parent); err == nil {
+		parent = resolved
+	}
+	if absolute, err := filepath.Abs(target); err == nil {
+		target = absolute
+	}
+	if resolved, err := filepath.EvalSymlinks(target); err == nil {
+		target = resolved
+	}
 	relative, err := filepath.Rel(parent, target)
 	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
 }
