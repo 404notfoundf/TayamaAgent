@@ -216,6 +216,7 @@ func startWithConfirmation(
 	}
 	if command != "" {
 		payload["command"] = command
+		payload["command_timeout"] = timeout
 	}
 	if previous != "" {
 		payload["prev_run_id"] = previous
@@ -305,6 +306,7 @@ func startWithConfirmation(
 	}
 	if command != "" {
 		loop["command"] = command
+		loop["command_timeout"] = timeout
 	}
 	evidence := make([]string, 0, len(texts))
 	textBodies := make([]string, 0, len(texts))
@@ -754,6 +756,27 @@ func ResolvePatch(runID, decision, explicitRepo string) (map[string]any, error) 
 	if err != nil {
 		return nil, err
 	}
+	if decision == "apply" {
+		lock, acquired, lockErr := acquirePatchRerunLock(record)
+		if lockErr != nil {
+			return nil, contracts.Errorf("无法锁定补丁复验：%v", lockErr)
+		}
+		if !acquired {
+			return nil, contracts.Errorf("%s 的补丁复验正在进行", record.Identifier())
+		}
+		result, resolveErr := resolvePatchApply(repo, record)
+		releaseErr := lock.Release()
+		if resolveErr != nil {
+			if releaseErr != nil {
+				return nil, contracts.Errorf("%v；无法释放补丁复验锁：%v", resolveErr, releaseErr)
+			}
+			return nil, resolveErr
+		}
+		if releaseErr != nil {
+			return nil, contracts.Errorf("无法释放补丁复验锁：%v", releaseErr)
+		}
+		return result, nil
+	}
 	var result map[string]any
 	err = record.Update(func(update *agentruntime.RunUpdate) error {
 		var updateErr error
@@ -761,6 +784,169 @@ func ResolvePatch(runID, decision, explicitRepo string) (map[string]any, error) 
 		return updateErr
 	})
 	return result, err
+}
+
+func acquirePatchRerunLock(record *agentruntime.Run) (*contracts.FileLock, bool, error) {
+	cache, err := contracts.CacheRoot()
+	if err != nil {
+		return nil, false, err
+	}
+	name := contracts.SHA256Bytes([]byte(record.RunPath())) + ".lock"
+	return contracts.TryAcquireFileLock(filepath.Join(cache, "locks", "patch-rerun", name))
+}
+
+func resolvePatchApply(repo string, record *agentruntime.Run) (map[string]any, error) {
+	command := ""
+	timeout := 300.0
+	err := record.Update(func(update *agentruntime.RunUpdate) error {
+		old, err := update.Result()
+		if err != nil {
+			return err
+		}
+		action := contracts.String(old, "human_action")
+		if action != "confirm_patch" && action != "applied" && action != "rerun_pending" {
+			return contracts.Errorf("%s 没有待确认或待复验的补丁", update.Identifier())
+		}
+		command, timeout, err = patchRerunCommand(old)
+		if err != nil {
+			return err
+		}
+		if action == "confirm_patch" {
+			if problem := applyPatch(repo, update, false); problem != "" && !patchAlreadyApplied(repo, update) {
+				return contracts.Errorf("补丁应用失败，工作区未改动：%s", problem)
+			}
+		}
+		traceAction := "applied"
+		if action != "confirm_patch" {
+			traceAction = "resume"
+		}
+		if err := update.Trace("resolve_patch", traceAction, agentruntime.TraceOptions{
+			Tool: "user", InputRef: "patch.diff",
+		}); err != nil {
+			return err
+		}
+		pending := copyMap(old)
+		delete(pending, "ended_at")
+		pending["status"] = "NEEDS_HUMAN"
+		pending["reason"] = "补丁已应用，等待原命令复验"
+		pending["human_action"] = "rerun_pending"
+		_, err = finish(update, pending)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	done, ref, err := rerunCommandEvidence(repo, record, command, timeout, "rerun", "verify_patch")
+	if err != nil {
+		return nil, err
+	}
+	return finalizePatchRerun(record, command, done, ref)
+}
+
+func patchRerunCommand(result map[string]any) (string, float64, error) {
+	loop := object(result["feedback_loop"])
+	command := strings.TrimSpace(contracts.String(loop, "command"))
+	if command == "" {
+		return "", 0, contracts.Errorf("没有可复验的原失败命令")
+	}
+	if !contracts.Bool(loop, "command_confirmed") {
+		return "", 0, contracts.Errorf("原失败命令尚未确认，不能应用补丁")
+	}
+	timeout := 300.0
+	if value, ok := contracts.Float(loop["command_timeout"]); ok && value > 0 {
+		timeout = value
+	}
+	return command, timeout, nil
+}
+
+func patchAlreadyApplied(repo string, record agentruntime.RunRecord) bool {
+	result, err := agentruntime.Git(
+		repo,
+		"apply", "--reverse", "--check", "--whitespace=nowarn",
+		filepath.Join(record.RunPath(), "patch.diff"),
+	)
+	return err == nil && result.ExitCode == 0
+}
+
+func finalizePatchRerun(
+	record *agentruntime.Run,
+	command string,
+	done agentruntime.CommandResult,
+	ref string,
+) (map[string]any, error) {
+	verification := "passed"
+	resultStatus := "PASS"
+	humanAction := ""
+	reason := "补丁已应用，原失败命令已通过"
+	switch {
+	case done.NotStarted != "":
+		verification = "not_started"
+		resultStatus = "BLOCKED"
+		reason = "补丁已应用，但原失败命令无法启动：" + done.NotStarted
+	case done.TimedOut:
+		verification = "timeout"
+		resultStatus = "PARTIAL"
+		humanAction = "complete_analysis"
+		reason = "补丁已应用，但原失败命令复验超时"
+	case done.ExitCode == nil || *done.ExitCode != 0:
+		verification = "failed"
+		resultStatus = "PARTIAL"
+		humanAction = "complete_analysis"
+		reason = "补丁已应用，但原失败命令仍然失败"
+	}
+	var result map[string]any
+	err := record.Update(func(update *agentruntime.RunUpdate) error {
+		old, err := update.Result()
+		if err != nil {
+			return err
+		}
+		if contracts.String(old, "human_action") != "rerun_pending" {
+			return contracts.Errorf("%s 不在等待补丁复验的状态", update.Identifier())
+		}
+		current := copyMap(old)
+		delete(current, "ended_at")
+		current["status"] = resultStatus
+		current["reason"] = reason
+		if humanAction == "" {
+			delete(current, "human_action")
+		} else {
+			current["human_action"] = humanAction
+		}
+		evidence := contracts.StringSlice(current["evidence_refs"])
+		evidence = appendUnique(evidence, ref)
+		if update.HasEvidence("evidence/rerun.excerpt.log") {
+			evidence = appendUnique(evidence, "evidence/rerun.excerpt.log")
+		}
+		current["evidence_refs"] = evidence
+		suggestion := copyMap(object(current["suggestion"]))
+		suggestion["summary"] = reason
+		suggestion["verify_command"] = command
+		current["suggestion"] = suggestion
+		var exitCode any
+		if done.ExitCode != nil {
+			exitCode = *done.ExitCode
+		}
+		current["verification"] = map[string]any{
+			"command": command, "status": verification, "exit_code": exitCode,
+			"timed_out": done.TimedOut, "not_started": done.NotStarted, "evidence_ref": ref,
+		}
+		if verification != "passed" {
+			warnings := contracts.StringSlice(current["warnings"])
+			current["warnings"] = appendUnique(warnings, reason)
+		}
+		result, err = finish(update, current)
+		return err
+	})
+	return result, err
+}
+
+func appendUnique(values []string, value string) []string {
+	for _, existing := range values {
+		if existing == value {
+			return values
+		}
+	}
+	return append(values, value)
 }
 
 func resolvePatchUpdate(repo string, record *agentruntime.RunUpdate, decision string) (map[string]any, error) {
@@ -771,20 +957,14 @@ func resolvePatchUpdate(repo string, record *agentruntime.RunUpdate, decision st
 	if contracts.String(old, "human_action") != "confirm_patch" {
 		return nil, contracts.Errorf("%s 没有待确认的补丁", record.Identifier())
 	}
-	if decision == "apply" {
-		if problem := applyPatch(repo, record, false); problem != "" {
-			return nil, contracts.Errorf("补丁应用失败，工作区未改动：%s", problem)
-		}
+	if decision != "reject" {
+		return nil, contracts.Errorf("补丁决定只能是 apply 或 reject")
 	}
-	action := "rejected"
-	if decision == "apply" {
-		action = "applied"
-	}
-	if err := record.Trace("resolve_patch", action, agentruntime.TraceOptions{Tool: "user", InputRef: "patch.diff"}); err != nil {
+	if err := record.Trace("resolve_patch", "rejected", agentruntime.TraceOptions{Tool: "user", InputRef: "patch.diff"}); err != nil {
 		return nil, err
 	}
 	result := copyMap(old)
 	delete(result, "ended_at")
-	result["human_action"] = action
+	result["human_action"] = "rejected"
 	return finish(record, result)
 }

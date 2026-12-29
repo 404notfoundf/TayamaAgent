@@ -99,14 +99,26 @@ func excerpt(text string, point int) string {
 }
 
 func rerun(repo string, record *agentruntime.Run, command string, timeout float64) (agentruntime.CommandResult, string, error) {
+	return rerunCommandEvidence(repo, record, command, timeout, "command", "rerun_command")
+}
+
+func rerunCommandEvidence(
+	repo string,
+	record *agentruntime.Run,
+	command string,
+	timeout float64,
+	stem string,
+	step string,
+) (agentruntime.CommandResult, string, error) {
 	done := agentruntime.RunCommand(command, repo, timeout)
 	done.Output = contracts.RedactText(done.Output)
+	ref := "evidence/" + stem + ".log"
 	files := []agentruntime.RunFile{{
-		Path: "evidence/command.log", Data: []byte(done.Output), Mode: 0o644,
+		Path: ref, Data: []byte(done.Output), Mode: 0o644,
 	}}
 	if len(splitLines(done.Output)) > maxLines {
 		files = append(files, agentruntime.RunFile{
-			Path: "evidence/command.excerpt.log",
+			Path: "evidence/" + stem + ".excerpt.log",
 			Data: []byte(excerpt(done.Output, failurePoint(done.Output))),
 			Mode: 0o644,
 		})
@@ -114,7 +126,6 @@ func rerun(repo string, record *agentruntime.Run, command string, timeout float6
 	if err := record.WriteFiles(files); err != nil {
 		return done, "", contracts.Errorf("无法写入命令日志：%v", err)
 	}
-	ref := "evidence/command.log"
 	detail := ""
 	switch {
 	case done.TimedOut:
@@ -128,7 +139,7 @@ func rerun(repo string, record *agentruntime.Run, command string, timeout float6
 	if done.TimedOut {
 		status = "failed"
 	}
-	if err := record.Trace("rerun_command", status, agentruntime.TraceOptions{
+	if err := record.Trace(step, status, agentruntime.TraceOptions{
 		Tool: command, InputRef: "input.json", OutputRef: ref, Detail: detail,
 	}); err != nil {
 		return done, "", err

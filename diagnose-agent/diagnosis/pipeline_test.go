@@ -300,20 +300,61 @@ func TestDiagnoseAcceptance(t *testing.T) {
 		if successes != 1 {
 			t.Fatalf("并发确认补丁应只有一次成功，实际成功 %d 次", successes)
 		}
-		if contracts.String(applied, "human_action") != "applied" {
-			t.Fatalf("补丁未标记为已应用：%v", applied)
+		if status(applied) != "PASS" {
+			t.Fatalf("补丁应用后应自动复验为 PASS：%v", applied)
 		}
 		body, _ = os.ReadFile(filepath.Join(repo, "src", "price.py"))
 		if !strings.Contains(string(body), "/ 100") {
 			t.Fatal("补丁未写入")
 		}
-		rerun := startRun(t, repo, command, contracts.String(run, "run_id"), nil, 300)
-		if status(rerun) != "PASS" {
-			t.Fatalf("复验应为 PASS：%v", rerun)
+		verification := object(applied["verification"])
+		if contracts.String(verification, "status") != "passed" ||
+			contracts.String(verification, "command") != command {
+			t.Fatalf("缺少原命令自动复验结果：%v", applied)
+		}
+		if !strings.Contains(strings.Join(contracts.StringSlice(applied["evidence_refs"]), ","), "evidence/rerun.log") {
+			t.Fatalf("复验输出未登记为证据：%v", applied)
+		}
+		steps := readTrace(t, repo, applied)
+		verified := false
+		for _, step := range steps {
+			if step["step"] == "verify_patch" && step["output_ref"] == "evidence/rerun.log" {
+				verified = true
+			}
+		}
+		if !verified {
+			t.Fatalf("Trace 缺少补丁命令复验：%v", steps)
 		}
 		if _, err := ResolvePatch(contracts.String(run, "run_id"), "apply", repo); err == nil {
 			t.Fatal("重复应用应失败")
 		}
+	})
+
+	t.Run("patch rerun still fails", func(t *testing.T) {
+		repo, _ := setupRepo(t)
+		patch := testutil.Write(t, t.TempDir(), "incomplete.diff",
+			strings.Replace(fixPatch, "/ 100", "/ 10", 1))
+		run := startRun(t, repo, testCommand(t), "", nil, 300)
+		if _, err := Submit(contracts.String(run, "run_id"), analysis(t, run, "confirmed"), patch, repo); err != nil {
+			t.Fatal(err)
+		}
+		result, err := ResolvePatch(contracts.String(run, "run_id"), "apply", repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status(result) != "PARTIAL" || contracts.String(result, "human_action") != "complete_analysis" {
+			t.Fatalf("补丁应用后原命令仍失败时应返回 PARTIAL：%v", result)
+		}
+		verification := object(result["verification"])
+		if contracts.String(verification, "status") != "failed" {
+			t.Fatalf("应记录复验仍然失败：%v", result)
+		}
+		for _, ref := range contracts.StringSlice(result["evidence_refs"]) {
+			if ref == "evidence/rerun.log" {
+				return
+			}
+		}
+		t.Fatalf("失败的复验缺少命令输出证据：%v", result)
 	})
 
 	t.Run("trace links rule and model", func(t *testing.T) {

@@ -561,15 +561,21 @@ func applyRun(state *State, record runRecord, now string) error {
 		if record.RunID != state.DiagnosisRunID {
 			return contracts.Errorf("patch 确认必须使用诊断阶段的 run_id：%s", state.DiagnosisRunID)
 		}
-		switch record.HumanAction {
-		case "applied":
+		if record.Status == "PASS" {
 			moveTo(state, StageAdmission, now)
+			break
+		}
+		if record.Status == "PARTIAL" || record.Status == "BLOCKED" || record.Status == "NOT_RUN" {
+			moveTo(state, StageDiagnosis, now)
+			break
+		}
+		switch record.HumanAction {
 		case "rejected":
 			moveTo(state, StageFix, now)
-		case "confirm_patch":
+		case "confirm_patch", "applied", "rerun_pending":
 			moveTo(state, StagePatchConfirm, now)
 		default:
-			return contracts.Errorf("诊断更新没有提供 applied、rejected 或 confirm_patch 动作")
+			return contracts.Errorf("诊断更新没有提供 rerun_pending、rejected 或 confirm_patch 动作")
 		}
 	case StageAdmission:
 		switch record.Status {

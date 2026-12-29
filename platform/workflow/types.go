@@ -122,7 +122,7 @@ func actionFor(state State) NextAction {
 	case StagePatchConfirm:
 		return NextAction{
 			Kind:        "confirm-patch",
-			Description: "由人决定 tayama-diagnose patch --decision apply 或 reject；结果更新后会自动关联工作流。",
+			Description: "由人决定 tayama-diagnose patch --decision apply 或 reject；apply 会应用补丁并自动用原失败命令复验，结果更新后会自动关联工作流。",
 			RunID:       state.DiagnosisRunID,
 		}
 	case StageAdmission:

@@ -39,7 +39,7 @@ tayama-diagnose prune --repo-root <业务仓> --keep 20 [--max-age-days 30] [--m
 
 业务仓存在 `knowledge/README.md` 时，外部诊断 Agent 按索引加载与失败模块相关的说明。源码、测试和本次采集证据优先；知识可能过期时只记录差异，不在诊断流程中直接改库。知识基线和回写由共享 `tayama-workflow knowledge` 管理。
 
-`collect --command` 默认不执行命令，只有显式传入 `--confirm-command` 才会重跑。日志输入直接读取固定快照，不触发命令。源码摘录、配置复制件、最近 diff 和日志在写入前按常见凭据模式脱敏；环境变量和配置引用不会被当成明文。用户确认或拒绝都会写入 `trace.jsonl`。
+`collect --command` 默认不执行命令，只有显式传入 `--confirm-command` 才会重跑。`patch --decision apply` 应用补丁后会用记录中的原失败命令自动复验；通过时进入准入，仍失败或超时则返回诊断，命令无法启动时记为 `BLOCKED`。复验输出单独保存为 `evidence/rerun.log`，不覆盖首次复现证据。日志输入直接读取固定快照，不触发命令。源码摘录、配置复制件、最近 diff 和日志在写入前按常见凭据模式脱敏；环境变量和配置引用不会被当成明文。用户确认、应用和拒绝都会写入 `trace.jsonl`。
 
 运行输入会记录应用、需求、仓库、分支、基线和触发人。可用 `TAYAMA_APPLICATION`、`TAYAMA_REQUIREMENT_ID`、`TAYAMA_BASELINE`、`TAYAMA_TRIGGER_KIND`、`TAYAMA_TRIGGER_BY` 提供应用侧信息；结果会保存二进制版本、规则版本、Skill 哈希和提交的模型信息。回测报告包含 Case 数据集哈希、评分器版本、预算、最大次数与执行环境。
 

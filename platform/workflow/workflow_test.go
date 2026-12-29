@@ -185,7 +185,7 @@ func TestDiagnosisRetryAndPatchRejection(t *testing.T) {
 	}
 }
 
-func TestPatchAppliedAndNotRunDiagnosis(t *testing.T) {
+func TestPatchRerunControlsWorkflowTransition(t *testing.T) {
 	fixture := startWorkflow(t)
 	fixture.finish(t, "coding", "failed")
 	diagnosis := fixture.run(t, "diagnose", map[string]any{"symptom": "金额错误"},
@@ -196,10 +196,22 @@ func TestPatchAppliedAndNotRunDiagnosis(t *testing.T) {
 	}
 	fixture.update(t, diagnosis.RunID, map[string]any{"status": "NEEDS_HUMAN", "human_action": "confirm_patch"})
 	fixture.attach(t, diagnosis.RunID)
-	fixture.update(t, diagnosis.RunID, map[string]any{"status": "NEEDS_HUMAN", "human_action": "applied"})
+	fixture.update(t, diagnosis.RunID, map[string]any{"status": "NEEDS_HUMAN", "human_action": "rerun_pending"})
+	view = fixture.attach(t, diagnosis.RunID)
+	if view.Stage != StagePatchConfirm {
+		t.Fatalf("原始命令复验完成前应停留在 patch 阶段：%s", view.Stage)
+	}
+	fixture.update(t, diagnosis.RunID, map[string]any{"status": "PARTIAL", "human_action": "complete_analysis"})
+	view = fixture.attach(t, diagnosis.RunID)
+	if view.Stage != StageDiagnosis {
+		t.Fatalf("复验仍失败时应返回诊断：%s", view.Stage)
+	}
+	fixture.update(t, diagnosis.RunID, map[string]any{"status": "NEEDS_HUMAN", "human_action": "confirm_patch"})
+	fixture.attach(t, diagnosis.RunID)
+	fixture.update(t, diagnosis.RunID, map[string]any{"status": "PASS"})
 	view = fixture.attach(t, diagnosis.RunID)
 	if view.Stage != StageAdmission {
-		t.Fatalf("应用 patch 后应进入准入：%s", view.Stage)
+		t.Fatalf("原始命令复验通过后应进入准入：%s", view.Stage)
 	}
 }
 
