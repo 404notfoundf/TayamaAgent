@@ -2,6 +2,10 @@
 .gitattributes text eol=lf
 *.go text eol=lf
 *.py text eol=lf
+*.diff text eol=lf
+*.log text eol=lf
+*.mjs text eol=lf
+*.ts text eol=lf
 *.sh text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
