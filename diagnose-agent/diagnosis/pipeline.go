@@ -2,7 +2,6 @@ package diagnose
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -167,6 +166,13 @@ func card(result map[string]any) string {
 			names = append(names, contracts.String(call, "name"))
 		}
 		fmt.Fprintf(&body, "- 已调用：%s\n", strings.Join(names, "、"))
+	}
+	if advisor := object(result["advisor"]); contracts.String(advisor, "status") != "" {
+		fmt.Fprintf(&body, "- Advisor：%s；触发=%s；耗时=%sms；作用=%s\n",
+			contracts.String(advisor, "status"),
+			strings.Join(contracts.StringSlice(advisor["triggers"]), "、"),
+			fmt.Sprint(contracts.IntValue(advisor["duration_ms"])),
+			contracts.String(advisor, "influence"))
 	}
 	verify := contracts.String(suggestion, "verify_command")
 	if verify == "" {
@@ -492,14 +498,6 @@ func submitUpdate(repo string, record *agentruntime.RunUpdate, analysis map[stri
 		requiredHarness = []string{"diagnosing-bugs"}
 		oldHarness = harness.Describe(requiredHarness, []string{"research"})
 	}
-	harnessCalls, harnessProblems, err := harness.Record(record, harness.Policy{
-		Agent: "diagnose", InputRef: "evidence/analysis-submitted.json",
-		Allowed: diagnoseHarness, Required: requiredHarness,
-	}, analysis)
-	if err != nil {
-		return nil, err
-	}
-	errorsList = append(errorsList, harnessProblems...)
 
 	section := func(name string) map[string]any {
 		value, ok := analysis[name].(map[string]any)
@@ -549,6 +547,26 @@ func submitUpdate(repo string, record *agentruntime.RunUpdate, analysis map[stri
 		if !collectedEvidence[evidenceBase(ref)] {
 			errorsList = append(errorsList, "root_cause 引用了不属于本次采集证据的文件："+ref)
 		}
+	}
+	conflicts := []map[string]any{}
+	for index, item := range contracts.Objects(cause["evidence_conflicts"]) {
+		summary := strings.TrimSpace(contracts.String(item, "summary"))
+		if summary == "" {
+			errorsList = append(errorsList, fmt.Sprintf("root_cause.evidence_conflicts 第 %d 项缺少 summary", index+1))
+		}
+		conflictRefs := refs(item["evidence_refs"], "root_cause.evidence_conflicts")
+		for _, ref := range conflictRefs {
+			if !collectedEvidence[evidenceBase(ref)] {
+				errorsList = append(errorsList, "root_cause.evidence_conflicts 引用了不属于本次采集证据的文件："+ref)
+			}
+		}
+		if len(conflictRefs) < 2 {
+			errorsList = append(errorsList, fmt.Sprintf(
+				"root_cause.evidence_conflicts 第 %d 项至少需要引用两份证据", index+1))
+		}
+		conflicts = append(conflicts, map[string]any{
+			"summary": summary, "evidence_refs": conflictRefs,
+		})
 	}
 	warnings := contracts.StringSlice(old["warnings"])
 	signal := contracts.Bool(loop, "reproduced") || contracts.Bool(loop, "timed_out") || contracts.Bool(loop, "has_log")
@@ -611,12 +629,25 @@ func submitUpdate(repo string, record *agentruntime.RunUpdate, analysis map[stri
 	if confidence != "unverified" && (contracts.String(suggestion, "summary") == "" || verify == "") {
 		errorsList = append(errorsList, "缺少 suggestion.summary 或 verify_command")
 	}
+	advisorPolicy := diagnosisAdvisorPolicy(confidence, conflicts)
+	harnessCalls, harnessProblems, err := harness.Record(record, harness.Policy{
+		Agent: "diagnose", InputRef: "evidence/analysis-submitted.json",
+		Allowed: diagnoseHarness, Required: requiredHarness, Advisor: advisorPolicy,
+	}, analysis)
+	if err != nil {
+		return nil, err
+	}
+	errorsList = append(errorsList, harnessProblems...)
+	advisor := harness.SummarizeAdvisor(advisorPolicy, harnessCalls)
 
 	saved := any(nil)
 	if patchPath != "" {
-		data, err := os.ReadFile(patchPath)
+		data, truncated, err := contracts.ReadRegularFile(patchPath, agentruntime.MaxGitOutputBytes)
 		if err != nil {
 			return nil, contracts.Errorf("无法读取补丁：%v", err)
+		}
+		if truncated {
+			return nil, contracts.Errorf("补丁超过 %d 字节上限", agentruntime.MaxGitOutputBytes)
 		}
 		data = []byte(contracts.RedactText(strings.ReplaceAll(string(data), "\r\n", "\n")))
 		if err := record.WriteFiles([]agentruntime.RunFile{{
@@ -670,7 +701,9 @@ func submitUpdate(repo string, record *agentruntime.RunUpdate, analysis map[stri
 	if len(harnessCalls) > 0 {
 		evidenceRefs = append(evidenceRefs, "evidence/harness/calls.json")
 		for _, call := range harnessCalls {
-			evidenceRefs = append(evidenceRefs, contracts.String(call, "artifact_ref"))
+			if ref := contracts.String(call, "artifact_ref"); ref != "" {
+				evidenceRefs = append(evidenceRefs, ref)
+			}
 		}
 	}
 	return finish(record, map[string]any{
@@ -678,6 +711,7 @@ func submitUpdate(repo string, record *agentruntime.RunUpdate, analysis map[stri
 		"model": contracts.ModelMetadata(analysis["model"]),
 		"root_cause": map[string]any{
 			"summary": rootSummary, "confidence": confidence, "evidence_refs": causeRefs,
+			"evidence_conflicts": conflicts,
 			"evidence_support": map[string]any{
 				"failure_signal": support.FailureSignal, "location": support.Location,
 				"candidate": support.Candidate,
@@ -688,7 +722,7 @@ func submitUpdate(repo string, record *agentruntime.RunUpdate, analysis map[stri
 		},
 		"patch": saved, "uncovered_risks": uncovered,
 		"evidence_refs": evidenceRefs, "warnings": warnings, "human_action": humanAction,
-		"harness": oldHarness, "harness_calls": harnessCalls,
+		"harness": oldHarness, "harness_calls": harnessCalls, "advisor": advisor,
 	})
 }
 

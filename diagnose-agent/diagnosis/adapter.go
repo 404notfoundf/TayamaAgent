@@ -3,13 +3,14 @@ package diagnose
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 
 	contracts "tayamaagent.local/platform/contracts"
 	evaluation "tayamaagent.local/platform/evaluation"
 	agentruntime "tayamaagent.local/platform/runtime"
 )
+
+const maxDiagnoseSkillBytes int64 = 4 << 20
 
 func diagnosisAdapterPrompt(skill, symptom, runID string) string {
 	return fmt.Sprintf(`# 诊断 Agent 回测
@@ -35,12 +36,31 @@ func diagnosisAdapterPrompt(skill, symptom, runID string) string {
 
 {
   "conclusion": {
-    "root_cause": {"summary": "...", "confidence": "confirmed|likely|unverified", "evidence_refs": ["evidence/..."]},
+    "root_cause": {
+      "summary": "...",
+      "confidence": "confirmed|likely|unverified",
+      "evidence_refs": ["evidence/..."],
+      "evidence_conflicts": [{"summary": "...", "evidence_refs": ["evidence/...", "evidence/..."]}]
+    },
     "candidates": [{"id": "C1", "verdict": "confirmed|corrected|rejected", "reason": "..."}],
     "suggestion": {"summary": "...", "verify_command": "..."},
     "uncovered_risks": [],
     "harness_calls": [
-      {"name": "diagnosing-bugs", "version": "sha256:<SKILL.md 实际哈希>", "artifact": "本次反馈循环与证据"}
+      {
+        "name": "diagnosing-bugs",
+        "version": "sha256:<SKILL.md 实际哈希>",
+        "artifact": "本次反馈循环与证据"
+      },
+      {
+        "name": "diagnosing-bugs",
+        "version": "sha256:<SKILL.md 实际哈希>",
+        "artifact": "第二意见及保留原结论的理由",
+        "role": "advisor",
+        "trigger": "confidence_likely|evidence_conflict",
+        "outcome": "ok|timeout|failed",
+        "duration_ms": 1000,
+        "error": "仅失败或超时填写"
+      }
     ]
   },
   "evidence_refs": ["evidence/..."],
@@ -50,6 +70,7 @@ func diagnosisAdapterPrompt(skill, symptom, runID string) string {
 
 evidence_refs 必须来自本题运行目录且指向本次诊断实际采集的证据，覆盖所有候选；引用其他运行产物会记入无关证据评测。模型信息必须来自实际执行器；成本没有计量时显式填 0，不得猜测。
 执行时必须实际使用运行结果列出的必需 Harness Skill；版本填写对应 SKILL.md 的 sha256，artifact 填写本次 Skill 产出的精简结论。不得伪造未执行的调用。
+根因 Advisor 只在 confidence 为 likely，或 evidence_conflicts 列出至少两项相互冲突的真实证据时调用。Advisor 也必须实际执行 diagnosing-bugs，并把第二次调用标为 role=advisor；确认无冲突且达到 confirmed 时省略。超时或失败保留原 confidence，填写 outcome、duration_ms 和 error，不得升级为 confirmed。
 `, skill, runID, symptom)
 }
 
@@ -64,9 +85,14 @@ func runDiagnosisAdapter(repo string, record *agentruntime.Run, runner string, a
 			Outcome: evaluation.AdapterOutcomeNotRun, Reason: skillErr.Error(),
 		}, nil
 	}
-	skill, err := os.ReadFile(skillFile)
+	skill, truncated, err := contracts.ReadRegularFile(skillFile, maxDiagnoseSkillBytes)
 	if err != nil {
 		return evaluation.AdapterExecution{}, contracts.Errorf("无法读取诊断 Skill：%v", err)
+	}
+	if truncated {
+		return evaluation.AdapterExecution{}, contracts.Errorf(
+			"诊断 Skill 超过 %d 字节上限", maxDiagnoseSkillBytes,
+		)
 	}
 	input, err := record.Input()
 	if err != nil {

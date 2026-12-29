@@ -53,6 +53,8 @@ tayama-diagnose prune --repo-root <业务仓> --keep 20 [--max-age-days 30] [--m
 
 Harness 版本必须匹配程序找到的 SKILL.md 原始内容 SHA-256。查找位置包括 CURSOR_HOME 下的 skills、用户 Cursor/Agents/Codex Skill 目录和业务仓 Skill 目录。找不到文件或摘要不匹配时，调用无效并保持 PARTIAL。
 
+根因 Advisor 默认关闭。只有结论为 `likely`，或 `root_cause.evidence_conflicts` 列出至少两份属于本次运行且相互冲突的证据时，外部 Agent 才应再调用一次 `diagnosing-bugs`，并以 `role=advisor`、`trigger`、`outcome`、`duration_ms` 记录这次独立第二意见。成功调用需要产物；超时或失败需要 `error`。结果卡和 `result.json` 的 `advisor` 汇总触发原因、状态、调用次数与耗时，明确标注它只影响人工判断，不会自动修改根因结论或把 `likely` 升级为 `confirmed`。未触发时不会承担额外调用。
+
 Adapter 子进程只继承运行所需的系统路径、用户配置目录和显式 Adapter 参数，不继承其他宿主环境变量。
 
 ## 反馈与回测
@@ -116,7 +118,12 @@ rubric:
 ```json
 {
   "conclusion": {
-    "root_cause": {"summary": "...", "confidence": "confirmed", "evidence_refs": ["evidence/command.log"]},
+    "root_cause": {
+      "summary": "...",
+      "confidence": "confirmed",
+      "evidence_refs": ["evidence/command.log"],
+      "evidence_conflicts": []
+    },
     "candidates": [{"id": "C1", "verdict": "confirmed", "reason": "..."}],
     "suggestion": {"summary": "...", "verify_command": "..."},
     "uncovered_risks": [],

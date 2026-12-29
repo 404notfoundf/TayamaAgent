@@ -18,6 +18,7 @@ const (
 	aroundLines          = 80
 	maxSources           = 5
 	maxEvidenceFileBytes = 4 << 20
+	maxLogFileBytes      = 16 << 20
 	compactNone          = "无"
 	unverifiedMsg        = "待验证"
 )
@@ -143,11 +144,17 @@ func copyLogs(repo string, record *agentruntime.Run, paths []string) ([]textEntr
 		if !filepath.IsAbs(source) {
 			source = filepath.Join(repo, raw)
 		}
-		data, err := os.ReadFile(source)
+		data, truncated, err := contracts.ReadRegularFile(source, maxLogFileBytes)
 		if err != nil {
 			warning := "日志读取失败：" + raw + "（" + err.Error() + "）"
 			warnings = append(warnings, warning)
 			_ = record.Trace("copy_log", "failed", agentruntime.TraceOptions{InputRef: raw, Detail: err.Error()})
+			continue
+		}
+		if truncated {
+			detail := "超过 " + strconv.FormatInt(maxLogFileBytes, 10) + " 字节大小上限"
+			warnings = append(warnings, "日志读取失败："+raw+"（"+detail+"）")
+			_ = record.Trace("copy_log", "failed", agentruntime.TraceOptions{InputRef: raw, Detail: detail})
 			continue
 		}
 		text := contracts.RedactText(normalizeText(data))

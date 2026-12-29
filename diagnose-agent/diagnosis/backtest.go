@@ -102,12 +102,9 @@ func runBacktestCase(name string, runNumber int, directory, mode, modelOutputs, 
 		return fail(evaluation.AdapterOutcomeNotRun, "Case 目录无效："+err.Error())
 	}
 	defer caseRoot.Close()
-	data, truncated, err := contracts.ReadRegularFileAtRoot(caseRoot, "case.yml", int64(^uint64(0)>>1))
+	data, err := evaluation.ReadBacktestMetadataAtRoot(caseRoot, "case.yml")
 	if err != nil {
 		return fail(evaluation.AdapterOutcomePartial, err.Error())
-	}
-	if truncated {
-		return fail(evaluation.AdapterOutcomePartial, "case.yml 超过大小上限")
 	}
 	var config diagnoseCaseConfig
 	if err := yaml.Unmarshal(data, &config); err != nil {
@@ -118,14 +115,9 @@ func runBacktestCase(name string, runNumber int, directory, mode, modelOutputs, 
 		return fail(evaluation.AdapterOutcomePartial, err.Error())
 	}
 	if config.Provenance == evaluation.CaseProvenanceReal {
-		origin, truncated, readErr := contracts.ReadRegularFileAtRoot(
-			caseRoot, "origin.json", int64(^uint64(0)>>1),
-		)
+		origin, readErr := evaluation.ReadBacktestMetadataAtRoot(caseRoot, "origin.json")
 		if readErr != nil {
 			return fail(evaluation.AdapterOutcomePartial, "真实 Case 缺少有效的 origin.json："+readErr.Error())
-		}
-		if truncated {
-			return fail(evaluation.AdapterOutcomePartial, "真实 Case 的 origin.json 超过大小上限")
 		}
 		if _, decodeErr := contracts.DecodeStrictObject(origin); decodeErr != nil {
 			return fail(evaluation.AdapterOutcomePartial, "真实 Case 缺少有效的 origin.json："+decodeErr.Error())
@@ -139,12 +131,12 @@ func runBacktestCase(name string, runNumber int, directory, mode, modelOutputs, 
 	if err := evaluation.ValidateBacktestRubric(config.Rubric); err != nil {
 		return fail(evaluation.AdapterOutcomePartial, err.Error())
 	}
-	temp, err := os.MkdirTemp("", "tayama-diagnose-case-")
+	tempLease, err := agentruntime.CreateCacheDirectory("backtest-case", "diagnose-")
 	if err != nil {
 		return fail(evaluation.AdapterOutcomeNotRun, err.Error())
 	}
-	defer os.RemoveAll(temp)
-	repo := filepath.Join(temp, "repo")
+	defer tempLease.Close()
+	repo := filepath.Join(tempLease.Path, "repo")
 	if err := copyCaseDir(filepath.Join(directory, "repo"), repo); err != nil {
 		return fail(evaluation.AdapterOutcomeNotRun, err.Error())
 	}
@@ -211,7 +203,7 @@ func runBacktestCase(name string, runNumber int, directory, mode, modelOutputs, 
 		if mode == "offline" {
 			analysis, err = readBacktestObject(filepath.Join(modelOutputs, name), "analysis.json")
 		} else {
-			analysis, err = readBacktestObjectAtRoot(caseRoot, "analysis.json")
+			analysis, err = evaluation.ReadBacktestObjectAtRoot(caseRoot, "analysis.json")
 		}
 		if err != nil {
 			return fail(evaluation.AdapterOutcomePartial, err.Error())
@@ -224,6 +216,7 @@ func runBacktestCase(name string, runNumber int, directory, mode, modelOutputs, 
 		}
 		return fail(evaluation.AdapterOutcomePartial, err.Error())
 	}
+	result.Advisor = evaluation.ParseBacktestAdvisorResult(final["advisor"])
 	result.ActualStatus = contracts.String(final, "status")
 	result.StatusCorrect = result.ActualStatus == config.Expect.Status
 	if !result.StatusCorrect {
@@ -295,11 +288,20 @@ func runBacktestCase(name string, runNumber int, directory, mode, modelOutputs, 
 			return fail(graderExecution.Outcome, graderExecution.Reason)
 		}
 	} else {
-		graderPath := filepath.Join(directory, "grade.json")
+		var response evaluation.GraderResponse
+		var readErr error
 		if mode == "offline" {
-			graderPath = filepath.Join(modelOutputs, name, "grade.json")
+			outputsRoot, openErr := contracts.OpenDirectoryRoot(modelOutputs, false)
+			if openErr != nil {
+				return fail(evaluation.AdapterOutcomePartial, "离线输出目录无效："+openErr.Error())
+			}
+			response, readErr = evaluation.ReadGraderResponse(
+				outputsRoot, filepath.ToSlash(filepath.Join(name, "grade.json")),
+			)
+			_ = outputsRoot.Close()
+		} else {
+			response, readErr = evaluation.ReadGraderResponse(caseRoot, "grade.json")
 		}
-		response, readErr := evaluation.ReadGraderResponse(graderPath)
 		if readErr != nil {
 			return fail(evaluation.AdapterOutcomePartial, readErr.Error())
 		}
@@ -404,18 +406,7 @@ func readBacktestObject(directory, name string) (map[string]any, error) {
 		return nil, err
 	}
 	defer root.Close()
-	return readBacktestObjectAtRoot(root, name)
-}
-
-func readBacktestObjectAtRoot(root *os.Root, name string) (map[string]any, error) {
-	data, truncated, err := contracts.ReadRegularFileAtRoot(root, name, int64(^uint64(0)>>1))
-	if err != nil {
-		return nil, err
-	}
-	if truncated {
-		return nil, contracts.Errorf("%s 超过大小上限", name)
-	}
-	return contracts.DecodeStrictObject(data)
+	return evaluation.ReadBacktestObjectAtRoot(root, name)
 }
 
 func pythonPath() string {
@@ -454,7 +445,7 @@ func copyCaseDir(source, target string) error {
 			return contracts.MkdirAllAtRoot(targetRoot, path, 0o755)
 		}
 		data, truncated, err := contracts.ReadRegularFileAtRoot(
-			sourceRoot, path, int64(^uint64(0)>>1),
+			sourceRoot, path, evaluation.MaxBacktestAssetBytes,
 		)
 		if err != nil {
 			return err
@@ -614,7 +605,7 @@ func copyCaseFile(source, target string) error {
 		return err
 	}
 	data, truncated, err := contracts.ReadRegularFileAtRoot(
-		sourceRoot, filepath.Base(source), int64(^uint64(0)>>1),
+		sourceRoot, filepath.Base(source), evaluation.MaxBacktestAssetBytes,
 	)
 	_ = sourceRoot.Close()
 	if err != nil {

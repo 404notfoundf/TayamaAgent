@@ -203,3 +203,34 @@ func TestFeedbackCommandLine(t *testing.T) {
 		t.Fatalf("未打印反馈路径：%s", stdout.String())
 	}
 }
+
+func TestWriteBacktestRedactsCredentials(t *testing.T) {
+	secret := "plain-secret-value"
+	report := evaluation.BacktestReport{
+		Agent: "diagnose",
+		Cases: []evaluation.BacktestCaseResult{{
+			Name: "case", Model: &evaluation.AdapterModel{
+				Provider: "test", Name: "model", Version: "1",
+				Parameters: map[string]any{"api_key": secret},
+			},
+		}},
+	}
+	var stdout bytes.Buffer
+	if err := writeBacktest(report, "", &stdout); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(stdout.String(), secret) || !strings.Contains(stdout.String(), "[REDACTED]") {
+		t.Fatalf("回测标准输出未脱敏：%s", stdout.String())
+	}
+	path := filepath.Join(t.TempDir(), "report.json")
+	if err := writeBacktest(report, path, &stdout); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), secret) || !strings.Contains(string(body), "[REDACTED]") {
+		t.Fatalf("回测输出文件未脱敏：%s", body)
+	}
+}

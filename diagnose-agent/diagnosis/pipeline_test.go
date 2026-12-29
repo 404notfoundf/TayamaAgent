@@ -640,6 +640,9 @@ func TestDiagnoseCases(t *testing.T) {
 			for _, call := range contracts.Objects(analysis["harness_calls"]) {
 				call["version"] = testHarnessVersion(t, contracts.String(call, "name"))
 			}
+			if entry.Name() == "ruff-missing" {
+				addDiagnosisAdvisor(t, analysis, "ok")
+			}
 			if err := contracts.WriteJSON(analysisPath, analysis); err != nil {
 				t.Fatal(err)
 			}
@@ -661,6 +664,116 @@ func TestDiagnoseCases(t *testing.T) {
 	if report.Mode != "fixture" || report.QualityEligible {
 		t.Fatalf("固定结论不能算真实 Agent 质量回测：%+v", report)
 	}
+	if report.Advisor == nil || report.Advisor.ObservedRuns < 1 ||
+		report.Advisor.CompletedRuns < 1 {
+		t.Fatalf("诊断 Case 回测未保留 Advisor 统计：%+v", report.Advisor)
+	}
+}
+
+func addDiagnosisAdvisor(t *testing.T, data map[string]any, outcome string) {
+	t.Helper()
+	call := map[string]any{
+		"name": "diagnosing-bugs", "version": testHarnessVersion(t, "diagnosing-bugs"),
+		"role": "advisor", "trigger": "confidence_likely", "outcome": outcome,
+		"duration_ms": 2400,
+	}
+	if outcome == "ok" {
+		call["artifact"] = "第二意见复核了失败信号与源码证据，仍认为根因只能达到 likely。"
+	} else {
+		call["error"] = "根因第二意见超时"
+	}
+	calls := contracts.Objects(data["harness_calls"])
+	data["harness_calls"] = append(calls, call)
+}
+
+func TestRootCauseAdvisorIsOptionalAndNeverUpgradesConfidence(t *testing.T) {
+	t.Run("likely records pending second opinion without changing verdict", func(t *testing.T) {
+		repo, _ := setupRepo(t)
+		run := startRun(t, repo, testCommand(t), "", nil, 300)
+		final, err := Submit(contracts.String(run, "run_id"), analysis(t, run, "likely"), "", repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		advisor, _ := contracts.Object(final["advisor"])
+		if status(final) != "PASS" ||
+			contracts.String(advisor, "status") != "pending" ||
+			!strings.Contains(strings.Join(contracts.StringSlice(advisor["triggers"]), ","), "confidence_likely") {
+			t.Fatalf("likely 应提示第二意见且保留原结论：%v", final)
+		}
+	})
+
+	t.Run("completed advisor stays recorded only", func(t *testing.T) {
+		repo, _ := setupRepo(t)
+		run := startRun(t, repo, testCommand(t), "", nil, 300)
+		data := analysis(t, run, "likely")
+		addDiagnosisAdvisor(t, data, "ok")
+		final, err := Submit(contracts.String(run, "run_id"), data, "", repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		advisor, _ := contracts.Object(final["advisor"])
+		rootCause := object(final["root_cause"])
+		if contracts.String(advisor, "status") != "completed" ||
+			contracts.IntValue(advisor["duration_ms"]) != 2400 ||
+			contracts.String(rootCause, "confidence") != "likely" ||
+			status(final) != "PASS" {
+			t.Fatalf("Advisor 不能自动升级 likely 或 PASS：%v", final)
+		}
+	})
+
+	t.Run("timeout records failure and preserves conclusion", func(t *testing.T) {
+		repo, _ := setupRepo(t)
+		run := startRun(t, repo, testCommand(t), "", nil, 300)
+		data := analysis(t, run, "likely")
+		addDiagnosisAdvisor(t, data, "timeout")
+		final, err := Submit(contracts.String(run, "run_id"), data, "", repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		advisor, _ := contracts.Object(final["advisor"])
+		rootCause := object(final["root_cause"])
+		if contracts.String(advisor, "status") != "timeout" ||
+			contracts.String(rootCause, "confidence") != "likely" {
+			t.Fatalf("Advisor 超时不能改变原结论：%v", final)
+		}
+	})
+
+	t.Run("two cited conflicting evidence items trigger without likelihood", func(t *testing.T) {
+		repo, _ := setupRepo(t)
+		run := startRun(t, repo, testCommand(t), "", nil, 300)
+		data := analysis(t, run, "confirmed")
+		evidence := contracts.StringSlice(run["evidence_refs"])
+		if len(evidence) < 2 {
+			t.Fatalf("测试运行缺少两份证据：%v", evidence)
+		}
+		rootCause := object(data["root_cause"])
+		rootCause["evidence_conflicts"] = []any{map[string]any{
+			"summary":       "失败日志与源码定位给出不同结论",
+			"evidence_refs": []any{evidence[0], evidence[1]},
+		}}
+		final, err := Submit(contracts.String(run, "run_id"), data, "", repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		advisor, _ := contracts.Object(final["advisor"])
+		if contracts.String(advisor, "status") != "pending" ||
+			!strings.Contains(strings.Join(contracts.StringSlice(advisor["triggers"]), ","), "evidence_conflict") {
+			t.Fatalf("存在 cited evidence conflict 时应有 Advisor 机会：%v", advisor)
+		}
+	})
+
+	t.Run("confirmed without conflict does not trigger advisor", func(t *testing.T) {
+		repo, _ := setupRepo(t)
+		run := startRun(t, repo, testCommand(t), "", nil, 300)
+		final, err := Submit(contracts.String(run, "run_id"), analysis(t, run, "confirmed"), "", repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		advisor, _ := contracts.Object(final["advisor"])
+		if contracts.String(advisor, "status") != "not_triggered" {
+			t.Fatalf("普通 confirmed 结论不应触发 Advisor：%v", advisor)
+		}
+	})
 }
 
 func TestFeedbackBuildsRunnableCase(t *testing.T) {
