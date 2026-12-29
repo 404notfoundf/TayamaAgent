@@ -7,8 +7,11 @@ platform/
   contracts/   状态、反馈分类、JSON、哈希和共享数据契约
   runtime/     Run、证据、Trace、回放、Git、命令、进程和脱敏
   evaluation/  共享回测编排、Case、真实适配器、五档评分、历史、趋势和报告比较
-  harness/     Harness Skill 调用校验、版本与产物证据
+  insights/    显式同意的会话归档与只读对话洞察报告
+  harness/     Harness Skill 校验、版本、产物证据与按需 Advisor 调用元数据
   knowledge/   知识基线、代码同步、对话回写、候选 patch 与健康检查
+  observability/
+               可选 OTLP Trace 导出和 Langfuse 属性映射
   release/     版本快照、发布资格、激活和回退
   workflow/    可恢复的固定任务状态机和输出引用校验
   cmd/tayama-workflow/
@@ -73,6 +76,12 @@ GitHub 适配层位于仓库 `.github/actions/tayama-ci`，支持校验和安装
 
 代码同步结果记录 `baseline_commit` 与 `code_fingerprint`。指纹覆盖相对基线的源码、配置和普通改动，排除 `AGENTS.md` 与 `knowledge/`，因此审核后的知识写回不会改变源码快照。门禁注册表显式设置 `knowledge_policy: block` 时，准出 R6 按该指纹核对最新完整同步、匹配的 `apply`、来源摘要和当前知识内容；默认 `off`。
 
+## 会话归档与对话洞察
+
+会话归档默认关闭，命令不会扫描或自动采集 Cursor 会话。只有用户提供结构化会话文件和显式 `--consent` 后才写入 `knowledge` 类型运行的 `evidence/session.json`，证据按现有规则脱敏。补充知识、要求重做和确认有效三类信号必须由用户在输入中人工标注，并且只能指向用户消息；程序不会根据关键词猜测意图。消息引用 `run_id` 时还会校验来源运行存在且完整性通过，归档结果会保护这些来源运行。
+
+洞察报告只读已同意归档的会话和现有不可变回测历史，并生成新的 `knowledge` 运行及 `evidence/report.json`。它不会修改知识库、规则、提示词或期望答案。报告和归档统一由 `tayama-workflow knowledge prune` 预演或清理，引用关系会阻止误删。
+
 ## 命令隔离
 
 门禁的准备命令和检查命令统一使用 `runtime.RunCommandIsolated`，业务仓只提供隔离副本。Windows 使用每次运行独立的无网络 AppContainer 和 Job Object，内存上限 2 GiB、进程上限 64；Linux 使用 `bwrap --unshare-all`，从空根目录只绑定必需系统目录、工具目录和可写隔离副本。命令输出只保留末尾 4 MiB，超时后终止整个进程组或进程作业。
@@ -81,8 +90,31 @@ Windows 每次运行创建独立 AppContainer SID，只向它授予副本和沙�
 
 普通命令、真实 Agent 适配器、Git 和回放归档都绑定调用截止时间。超时后先终止整个进程树，遗留子进程占用输出管道时最多再等待 2 秒，随后由 `os/exec` 强制关闭管道，避免上层调用无限阻塞。Git 元数据命令默认限时 60 秒，回放归档默认限时 10 分钟，并继续服从门禁和整次运行的截止时间。
 
+## 缓存与锁回收
+
+回测历史锁、知识写回锁、Windows ACL 锁、沙箱工具副本、隔离命令临时目录、Gate 回放工作区和回测 Case 工作目录位于统一的 `TAYAMA_CACHE_DIR` 下，不属于业务运行证据。该变量必须是绝对路径；未设置时仍使用操作系统用户缓存目录下的 `TayamaAgent/`，大缓存可以显式放到非系统盘。CI 启动的子进程会继续继承该变量。锁和工具维护代码都通过 `contracts.CacheRoot` 取得同一个根目录，不再各自拼接平台临时或缓存路径。
+
+锁集合通过单独的文件锁协调创建和删除，回收前会尝试取得目标锁，因此正在使用的锁不会被删除，也不会在删除与重新创建之间产生两个独立锁文件。运行的全局引用锁 `run-references.lock` 和锁集合协调文件 `.tayama-locks.lock` 是固定锚点，不参与回收。
+
+回测历史会在每个进程首次使用时尽力回收超过 24 小时且未持有的历史目录锁。Windows 工具副本在命令执行期间持有共享使用租约，复制和删除使用独占锁；多个命令可以同时使用同一副本，缓存清理遇到活动租约时会保留。每个进程也会按 30 天保留期清理一次旧的工具副本、中断暂存目录和空闲锁。
+
+需要立即检查或清理时使用共享入口：
+
+```sh
+tayama-workflow cache clean
+tayama-workflow cache clean --max-age-days 7 --apply
+```
+
+默认只预演并报告候选、活动锁保护、最近使用跳过和可回收字节。清理器同时覆盖历史、知识和 ACL 锁、沙箱工具、Gate 回放、Windows 隔离目录及回测 Case 工作区。`--max-age-days 0` 配合 `--apply` 会清理所有当前未使用的目录和锁；持有生命周期的命令工作区及固定协调锁仍会保留。
+
 ## 运行记录与完整性
 
 `runtime.Run.Finish` 在写入结果前检查所有证据引用，并为运行目录生成 `tayama-integrity.json`。运行类型包括诊断 `diagnose`、门禁 `gate` 和平台知识操作 `knowledge`。知识操作只使用共享平台身份，不增加第三个 Agent。清单采用 SHA-256，校验缺失、内容变化、非普通文件、符号链接父目录、未登记文件和越界路径；只排除运行锁文件。`trace.jsonl` 每行带前序摘要和内容摘要，后续追加 Trace 或 `feedback.json` 后会重新生成清单。Case 也使用同一清单，回测和门禁准出在读取关键结论前校验，不完整时记 `NOT_RUN`。
 
 共享清理入口是 `PruneRunsWithOptions`。它按 `keep`、`max-age-days`、`max-size-mb` 选择最旧的可删除运行，并扫描运行自身的反馈与前后引用、Case `origin.json`、回测历史和发布记录。受保护或输入损坏的运行不会被删除。默认先预演，只有可见结果确认后才正式清理。
+
+## 可选 Trace 导出
+
+设置标准 OTLP/HTTP 环境变量后，诊断、门禁和工作流二进制会在运行完成后发送一个已脱敏的 Trace 摘要。配置 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` 时直接使用该地址；配置 `OTEL_EXPORTER_OTLP_ENDPOINT` 时追加 `/v1/traces`。`OTEL_EXPORTER_OTLP_TRACES_HEADERS` 和 `OTEL_EXPORTER_OTLP_HEADERS` 接受逗号分隔、值可百分号编码的请求头。
+
+导出内容只包含运行身份、应用和需求等白名单元数据、步骤状态、工具名及证据引用。仓库根目录、Trace `detail`、源码、日志、模型输入和模型参数不会导出。每次结果写入导出成功或失败状态到 `evidence/trace-export.json`，不修改 `result.json`、事实 Trace 或退出码；导出超时、响应错误和部分拒绝都不会改变诊断、门禁或工作流结论。未设置端点时 exporter 完全不运行。Langfuse 的接入示例见 [安装说明](../docs/install.md#trace-导出)。

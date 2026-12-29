@@ -22,7 +22,7 @@
 | 写回策略 | 诊断改代码先出 patch，人确认后执行 |
 | 门禁权限 | 只读 |
 
-第一期不做：完整知识库、知识 Agent、Langfuse、CI 自动触发、会话云归档、独立评测 Agent、Advisor、自动发布。
+第一期不做：完整知识库、知识 Agent、Langfuse、CI 自动触发、会话云归档、独立评测 Agent、独立 Advisor Agent、自动发布。
 
 知识库的含义：给 Agent 看的项目说明书，包括模块边界、流程、配置和已确认结论。它有用，但当前样例仓还小，先把诊断和门禁跑稳。
 
@@ -682,7 +682,9 @@ run_id：
 | 反馈生成 Case 草稿、回测报告和前后差异 | 已完成 |
 | 模型输出回测入口 | 已完成：通过 `--model-outputs` 比较外部模型产物 |
 | 日志凭据脱敏与运行记录清理 | 已完成：日志写入前脱敏，`prune` 默认预演 |
+| 可选集中 Trace 导出 | 已完成：标准 OTLP/HTTP JSON，默认关闭，导出失败不影响本地结论 |
 | 知识库 | 共享平台迁移和统一运行生命周期已完成；当前不拆独立知识 Agent |
+| 会话归档与对话洞察 | 已完成：显式同意、人工信号、脱敏证据、只读报告、回测趋势和引用保护 |
 
 ## 13. 需求追溯
 
@@ -702,6 +704,6 @@ run_id：
 
 ## 14. 下一步
 
-真实业务仓验证记录见 [OfferForge 试跑](../validation/2026-12-24-offerforge.md)。本机已完成 `tayama-workflow ci` 的平台无关入口、可恢复交接和退出码，也已完成可选知识同步准出 R6 和 GitHub Actions 复合 Action 适配层。下一阶段在真实 GitHub Runner 验证 Release 下载、Artifact 上传和 `bwrap`，补第二个业务仓的 Linux 执行记录，再设计最终 Agent 审查到 PR 必需检查的受保护回写；集中 Trace、会话洞察和 Advisor 继续按 [实施清单 P2](2026-12-24-implementation-backlog.md#p2双-agent-架构下的后续能力) 的条件推进。
+真实业务仓验证记录见 [OfferForge 试跑](../validation/2026-12-24-offerforge.md)。本机已完成 `tayama-workflow ci` 的平台无关入口、可恢复交接和退出码，也已完成可选知识同步准出 R6、标准 OTLP Trace 导出、会话归档与只读洞察、按需 Advisor Harness 契约和 GitHub Actions 复合 Action 适配层。下一阶段在真实 GitHub Runner 验证 Release 下载、Artifact 上传和 `bwrap`，补第二个业务仓的 Linux 执行记录，再设计最终 Agent 审查到 PR 必需检查的受保护回写；Advisor 的真实收益仍需高风险 Case 回测证明，见 [实施清单 P2](2026-12-24-implementation-backlog.md#p2双-agent-架构下的后续能力)。
 
 调研稿与本文有出入时，以本文为准。

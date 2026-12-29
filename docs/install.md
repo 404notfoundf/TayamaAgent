@@ -97,6 +97,55 @@ knowledge_policy: block
 
 启用后按 `knowledge sync` → 审核候选 → `knowledge apply` → `tayama-gate release` 执行。准出 R6 会用当前源码指纹匹配完整同步；`no_change` 可直接通过，有候选时必须找到来源、摘要和最终文件内容都一致的 `apply`。源码快照或知识内容发生变化而未重新同步时阻止准出，证据位于 `evidence/knowledge-policy.json`。未设置时默认为 `off`。
 
+## 会话归档与对话洞察
+
+会话归档默认关闭，程序不会自动扫描或采集 Cursor 会话。归档前先准备结构化 JSON，并由人工标注需要洞察的信号：
+
+```json
+{
+  "schema_version": 1,
+  "source": "cursor",
+  "session_id": "session-001",
+  "messages": [
+    {
+      "id": "m1",
+      "role": "user",
+      "text": "补充规则：发布前必须检查兼容性",
+      "run_id": "20261228-100000-diagnose-01"
+    },
+    {"id": "m2", "role": "assistant", "text": "已记录"}
+  ],
+  "signals": [
+    {
+      "kind": "supplement_knowledge",
+      "message_id": "m1",
+      "note": "补充团队发布规则"
+    }
+  ]
+}
+```
+
+只有显式传入 `--consent` 才会读取并归档：
+
+```sh
+tayama-workflow insights archive --repo-root . \
+  --session session.json --consent
+
+tayama-workflow insights report --repo-root . \
+  [--history-dir <回测历史目录>] \
+  [--case diagnose:<Case>] \
+  [--case gate:<Case>]
+```
+
+可用信号只有 `supplement_knowledge`、`redo_requested` 和 `result_confirmed`，并且只能指向 `user` 消息。程序不会通过关键词猜测信号。输入使用严格 JSON，会话文件上限为 8 MiB，每条消息和信号都有限量；消息带 `run_id` 时，归档会校验来源运行存在且完整性通过。归档证据先脱敏再写入一次 `knowledge` 运行的 `evidence/session.json`。
+
+洞察报告只汇总有同意记录的归档，以及通过 `--case` 指定的现有不可变回测历史。每次报告创建新的 `knowledge` 运行并保存 `evidence/report.json`，每条发现都回指归档运行中的消息和可选来源运行。报告不会修改知识库、规则、提示词或期望答案。归档和报告沿用知识运行保留策略，默认只预演：
+
+```sh
+tayama-workflow knowledge prune --repo-root . --keep 20
+tayama-workflow knowledge prune --repo-root . --keep 20 --apply
+```
+
 ## 回测复核
 
 两个 Agent 提供相同的复核入口：
@@ -107,6 +156,22 @@ tayama-diagnose review-resolve --report-id <报告ID> [--report-sha256 <摘要>]
 ```
 
 `tayama-gate` 使用相同参数。待复核列表读取默认历史目录，也可用 `--history-dir` 覆盖。审结记录保存在该历史目录的 `reviews/decisions.json`，不会修改原始回测报告或 Case。
+
+## Trace 导出
+
+Trace 导出默认关闭。诊断、门禁和 `tayama-workflow knowledge` 共用标准 OTLP/HTTP JSON 适配器，设置端点后会在运行完成后把已脱敏摘要发送到兼容 OpenTelemetry 的平台。例如接入 Langfuse OTLP：
+
+```sh
+OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://cloud.langfuse.com/api/public/otel/v1/traces \
+OTEL_EXPORTER_OTLP_TRACES_HEADERS='Authorization=Bearer <langfuse-secret-key>,langfuse-project-id=<project-id>,x-langfuse-ingestion-version=4' \
+tayama-gate admission --repo-root . --baseline main
+```
+
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` 是精确的 traces 地址。也可以设置通用的 `OTEL_EXPORTER_OTLP_ENDPOINT`，适配器会追加 `/v1/traces`。请求头优先读取 signal-specific 变量，否则读取通用变量。多个请求头用逗号分隔，值中的逗号、空格等字符可以使用百分号编码。键只在环境变量中读取，不能写入 URL 用户信息。
+
+默认只导出应用、需求、分支、触发人、工作流、Agent/规则/Skill/模型版本等白名单元数据，以及 Trace 步骤状态、工具名和相对证据引用。仓库根路径、Trace `detail`、源码文件、日志正文、模型输入和模型参数不会导出。导出结果写入运行目录的 `evidence/trace-export.json`，包含原结果摘要、Trace ID、Span 数量和 HTTP 状态。
+
+导出使用 10 秒超时、4 MiB 请求上限和 1 MiB 响应上限。远端超时、返回非 2xx、响应损坏或 OTLP `partialSuccess` 有拒绝项时只记录导出失败。`result.json`、事实 Trace、运行退出码和本地完整性清单中的原有证据内容保持不变，本地 `runs/` 仍是事实来源。删除相关 `OTEL_*` 环境变量即可关闭导出。
 
 ## 版本与校验
 
@@ -137,3 +202,29 @@ TayamaAgent 自身的 PR 检查、真实回测和受保护 GitHub Release 流程
 版本发布使用的回测候选和基线必须位于对应 Agent 的不可变历史目录，并带有报告封存文件。默认目录由用户配置目录决定；如用 `TAYAMA_HISTORY_DIR` 指定目录，回测、历史和发布命令应使用同一路径。激活或回退会重新校验版本完整性，未完成的目录切换会在下一次操作前自动恢复。
 
 门禁脚本命令在隔离环境中运行。Windows 使用每次运行独立的 AppContainer，并通过持久 capability 只读访问工具目录；受保护的系统工具会一次性复制到用户缓存。Linux 需要安装 `bwrap`。条件不满足时 Gate 结果是 `NOT_RUN`，不会退回未隔离执行。
+
+## 缓存清理
+
+回测历史锁、知识写回锁、Windows ACL 锁、沙箱工具副本、隔离命令临时目录、Gate 回放工作区和回测 Case 工作目录保存在 `TAYAMA_CACHE_DIR` 指定的统一目录下。路径必须是绝对路径，适合放到空间充足的非系统盘；未设置时使用操作系统用户缓存目录下的 `TayamaAgent/`。Windows 用户级设置示例：
+
+```powershell
+[Environment]::SetEnvironmentVariable(
+  "TAYAMA_CACHE_DIR",
+  "D:\TayamaAgent\cache",
+  "User"
+)
+```
+
+设置后需要重新启动终端和 TayamaAgent 进程。Linux 可以在服务或 shell 环境中设置 `TAYAMA_CACHE_DIR=/data/tayama/cache`。
+
+工具副本在命令期间持有共享租约，清理器取得独占锁且确认没有命令使用后才会删除；多个并行门禁命令仍可共享同一份工具。临时工作区同样持有所属命令的生命周期锁。回测历史锁在进程首次使用时回收超过 24 小时且未持有的旧锁，工具缓存按 30 天保留期自动清理旧副本和中断暂存目录。
+
+共享编排命令提供默认预演的即时清理入口：
+
+```sh
+tayama-workflow cache clean
+tayama-workflow cache clean --max-age-days 7 --apply
+tayama-workflow cache clean --max-age-days 0 --apply
+```
+
+前两次分别表示预览和清理 7 天前未使用的缓存。最后一条清理当前所有空闲锁、沙箱工具副本和临时工作区，仍会保留被命令租约保护的条目，以及用于跨进程协调的 `run-references.lock` 和 `.tayama-locks.lock`。输出的 `candidates` 是符合清理条件的数量，`protected` 是当前不能删除的数量，`selected_bytes` 是预演或实际清理选中的工具副本与工作区大小。
