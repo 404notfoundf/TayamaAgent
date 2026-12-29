@@ -14,7 +14,7 @@ type scriptGateJob struct {
 	Prepare     string
 	Ranges      any
 	SkipReason  string
-	Materialize func(context.Context) (string, error)
+	Materialize func(context.Context) (*agentruntime.CacheDirectoryLease, error)
 	Check       func(workspace string) string
 }
 
@@ -55,8 +55,8 @@ func runScriptGateJobs(record *agentruntime.Run, jobs []scriptGateJob, gateSecon
 				if err != nil {
 					unavailable = "无法创建隔离副本：" + err.Error()
 				} else {
-					workspace = created
-					defer cleanupSandbox(workspace)
+					workspace = created.Path
+					defer created.Close()
 					if err := record.Trace("command_isolation", "ok", agentruntime.TraceOptions{
 						Tool: job.Command, InputRef: "evidence/replay/manifest.json",
 						Detail: "Gate " + job.ID + " 在独立临时副本中执行",

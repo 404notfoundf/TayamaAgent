@@ -260,6 +260,14 @@ func Card(result map[string]any, rerun string) string {
 			body.WriteString(strings.Join(bullets(items), "\n") + "\n")
 		}
 	}
+	if advisor, _ := result["advisor"].(map[string]any); contracts.String(advisor, "status") != "" {
+		body.WriteString("\n## Advisor\n\n")
+		fmt.Fprintf(&body, "- 状态：%s\n- 触发：%s\n- 耗时：%sms\n- 作用：%s\n",
+			contracts.String(advisor, "status"),
+			strings.Join(contracts.StringSlice(advisor["triggers"]), "、"),
+			fmt.Sprint(contracts.IntValue(advisor["duration_ms"])),
+			contracts.String(advisor, "influence"))
+	}
 	if scope, ok := result["scope"].(map[string]any); ok {
 		body.WriteString("\n## 基线\n\n")
 		fmt.Fprintf(&body, "- 基线：%s，落后 %s 个提交\n",

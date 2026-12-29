@@ -13,6 +13,7 @@ import (
 	gates "tayamaagent.local/gate-agent/gates"
 	contracts "tayamaagent.local/platform/contracts"
 	evaluation "tayamaagent.local/platform/evaluation"
+	"tayamaagent.local/platform/observability"
 	releasepkg "tayamaagent.local/platform/release"
 	agentruntime "tayamaagent.local/platform/runtime"
 	"tayamaagent.local/platform/workflow"
@@ -26,6 +27,8 @@ var version = "dev"
 var rulesVersion = "1"
 var skillHash = "unpackaged"
 
+const maxResultCardBytes int64 = 4 << 20
+
 type listFlag []string
 
 func (values *listFlag) String() string {
@@ -38,6 +41,7 @@ func (values *listFlag) Set(value string) error {
 }
 
 func main() {
+	observability.EnableTraceExport()
 	workflow.EnableAutoAttach()
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
@@ -58,11 +62,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		repo := flags.String("repo-root", "", "")
 		baseline := flags.String("baseline", "", "")
 		previous := flags.String("prev-run-id", "", "")
+		advisor := flags.Bool("advisor", false, "")
 		jsonOutput := flags.Bool("json", false, "")
 		if err := flags.Parse(args[1:]); err != nil {
 			return 2
 		}
-		result, err := gates.Admission(*repo, *baseline, *previous)
+		result, err := gates.AdmissionWithAdvisor(*repo, *baseline, *previous, *advisor)
 		return outputResult(result, err, stdout, stderr, *jsonOutput)
 
 	case "review-agent":
@@ -192,6 +197,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		baseline := flags.String("baseline", "", "")
 		modelOutputs := flags.String("model-outputs", "", "")
 		fixtureMode := flags.Bool("fixture-mode", false, "")
+		advisor := flags.Bool("advisor", false, "")
 		runner := flags.String("runner", "", "")
 		runnerArgs := listFlag{}
 		flags.Var(&runnerArgs, "runner-arg", "")
@@ -221,7 +227,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		report, err := gates.BacktestWithOptions(evaluation.BacktestOptions{
 			CasesDir: *casesDir, Baseline: *baseline, ModelOutputs: *modelOutputs,
-			FixtureMode: *fixtureMode, Runner: *runner, RunnerArgs: runnerArgs,
+			FixtureMode: *fixtureMode, AdvisorRequested: *advisor,
+			Runner: *runner, RunnerArgs: runnerArgs,
 			SkillFile: *skillFile, TimeoutSeconds: *timeout, Budget: budgetValue, MaxRuns: *maxRuns,
 			Repeats: *repeats, Grader: *grader, GraderArgs: graderArgs,
 		})
@@ -389,12 +396,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 func writeBacktest(report evaluation.BacktestReport, output string, stdout io.Writer) error {
-	if output != "" {
-		return contracts.WriteJSON(output, report)
+	body, err := evaluation.MarshalBacktestReport(report)
+	if err != nil {
+		return contracts.Errorf("无法编码回测结果：%v", err)
 	}
-	encoder := json.NewEncoder(stdout)
-	encoder.SetIndent("", "  ")
-	return encoder.Encode(report)
+	if output != "" {
+		if err := contracts.WriteFileAtomic(output, body, 0o644); err != nil {
+			return contracts.Errorf("无法写入回测结果 %s：%v", output, err)
+		}
+		return nil
+	}
+	_, err = stdout.Write(body)
+	return err
 }
 
 func writeJSONResult(value any, stdout io.Writer) {
@@ -539,9 +552,16 @@ func outputResult(result map[string]any, err error, stdout, stderr io.Writer, js
 		writeJSONResult(result, stdout)
 	} else {
 		runPath, _ := result["run_path"].(string)
-		card, err := os.ReadFile(filepath.Join(runPath, "card.md"))
+		card, truncated, err := contracts.ReadRegularFile(
+			filepath.Join(runPath, "card.md"), maxResultCardBytes,
+		)
 		if err != nil {
 			return protocolFailure(fmt.Errorf("无法读取结果卡：%w", err), stderr)
+		}
+		if truncated {
+			return protocolFailure(
+				fmt.Errorf("结果卡超过 %d 字节大小上限", maxResultCardBytes), stderr,
+			)
 		}
 		fmt.Fprint(stdout, string(card))
 		if !strings.HasSuffix(string(card), "\n") {

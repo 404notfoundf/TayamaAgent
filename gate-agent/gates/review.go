@@ -3,7 +3,6 @@ package gate
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -48,10 +47,23 @@ func PendingReview(record *agentruntime.Run, scope map[string]any, toolFindings,
 	if contracts.String(scope, "kind") == "code" {
 		required = []string{"expert-reviewer"}
 	}
+	input, _ := record.Input()
+	patchData, truncated, err := contracts.ReadRegularFile(
+		filepath.Join(record.Evidence, "diff.patch"), agentruntime.MaxGitOutputBytes,
+	)
+	if err != nil {
+		return nil, contracts.Errorf("无法读取增量补丁：%v", err)
+	}
+	if truncated {
+		return nil, contracts.Errorf("增量补丁超过 %d 字节大小上限", agentruntime.MaxGitOutputBytes)
+	}
+	advisorPolicy := gateAdvisorPolicy(
+		scope, string(patchData), contracts.Bool(input, "advisor_requested"))
 	request := map[string]any{
 		"diff": "evidence/diff.patch", "files": scope["files"],
 		"changed_lines": scope["changed_lines"], "tool_findings": toolFindings, "previous_high": previous,
 		"evidence_refs": evidenceRefs, "kind": scope["kind"], "harness_required": required,
+		"advisor": harness.SummarizeAdvisor(advisorPolicy, nil),
 	}
 	if err := record.WriteJSONFile("evidence/review-request.json", request); err != nil {
 		return nil, err
@@ -231,9 +243,12 @@ func reviewCheck(repo string, item any, scope map[string]any, patch string) ([]s
 	}
 	name = filepath.ToSlash(relative)
 	finding["file"] = name
-	data, err := os.ReadFile(absolute)
+	data, truncated, err := contracts.ReadRegularFile(absolute, maxSourceFileBytes)
 	if err != nil {
 		return append(errorsList, "file 无法读取"), nil, finding
+	}
+	if truncated {
+		return append(errorsList, fmt.Sprintf("file 超过 %d 字节大小上限", maxSourceFileBytes)), nil, finding
 	}
 	text := strings.ReplaceAll(strings.ToValidUTF8(string(data), "\uFFFD"), "\r\n", "\n")
 	scopeFiles := contracts.StringSlice(scope["files"])
@@ -331,17 +346,30 @@ func AcceptReview(repo string, record *agentruntime.RunUpdate, scope map[string]
 	if err != nil {
 		return nil, err
 	}
+	patchData, truncated, err := contracts.ReadRegularFile(
+		filepath.Join(record.Evidence, "diff.patch"), agentruntime.MaxGitOutputBytes,
+	)
+	if err != nil {
+		return nil, contracts.Errorf("无法读取增量补丁：%v", err)
+	}
+	if truncated {
+		return nil, contracts.Errorf("增量补丁超过 %d 字节大小上限", agentruntime.MaxGitOutputBytes)
+	}
+	patch := string(patchData)
+	input, _ := record.Input()
+	advisorPolicy := gateAdvisorPolicy(
+		scope, patch, contracts.Bool(input, "advisor_requested"))
 	harnessCalls, harnessProblems, err := harness.Record(record, harness.Policy{
 		Agent: "gate", InputRef: "evidence/review-submitted.json",
 		Allowed: []string{"expert-reviewer"}, Required: contracts.StringSlice(request["harness_required"]),
 		Sections: map[string][]string{"expert-reviewer": {"## Spec", "## Standards"}},
+		Advisor:  advisorPolicy,
 	}, submitted)
 	if err != nil {
 		return nil, err
 	}
 	errorsList = append(errorsList, harnessProblems...)
-	patchData, _ := os.ReadFile(filepath.Join(record.Evidence, "diff.patch"))
-	patch := string(patchData)
+	advisor := harness.SummarizeAdvisor(advisorPolicy, harnessCalls)
 	findingsRaw, ok := submitted["findings"].([]any)
 	if !ok {
 		findingsRaw = []any{}
@@ -453,14 +481,16 @@ func AcceptReview(repo string, record *agentruntime.RunUpdate, scope map[string]
 	if len(harnessCalls) > 0 {
 		evidenceRefs = append(evidenceRefs, "evidence/harness/calls.json")
 		for _, call := range harnessCalls {
-			evidenceRefs = append(evidenceRefs, contracts.String(call, "artifact_ref"))
+			if ref := contracts.String(call, "artifact_ref"); ref != "" {
+				evidenceRefs = append(evidenceRefs, ref)
+			}
 		}
 	}
 	result := map[string]any{
 		"gate_id": "review", "status": status, "reason": reason,
 		"summary": submitted["summary"], "findings": accepted, "warnings": warnings,
 		"previous":      verdictList,
-		"evidence_refs": evidenceRefs, "harness_calls": harnessCalls,
+		"evidence_refs": evidenceRefs, "harness_calls": harnessCalls, "advisor": advisor,
 		"quality": map[string]any{
 			"missed_existing_high":     missedHigh,
 			"semantic_review_required": true,

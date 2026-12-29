@@ -3,7 +3,6 @@ package gate
 import (
 	"bytes"
 	"os"
-	"path/filepath"
 
 	"gopkg.in/yaml.v3"
 
@@ -15,6 +14,8 @@ var runnerByGate = map[string]string{
 }
 
 var allowedModes = map[string]bool{"admission": true, "release": true}
+
+const maxRegistryBytes int64 = 1 << 20
 
 type GateConfig struct {
 	ID       string
@@ -73,13 +74,17 @@ func seconds(values map[string]any, name string, fallback float64) (float64, err
 }
 
 func LoadRegistry(repo string) (Registry, error) {
-	path := filepath.Join(repo, "gates", "registry.yml")
-	data, err := os.ReadFile(path)
+	data, truncated, err := contracts.ReadRegularFileWithin(
+		repo, "gates/registry.yml", maxRegistryBytes,
+	)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return Registry{}, contracts.Errorf("业务仓缺少 gates/registry.yml")
 		}
 		return Registry{}, contracts.Errorf("注册表无法读取：%v", err)
+	}
+	if truncated {
+		return Registry{}, contracts.Errorf("注册表超过 %d 字节大小上限", maxRegistryBytes)
 	}
 	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
 	var raw map[string]any

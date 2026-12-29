@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -72,6 +73,41 @@ func TestCopyReplayFileIsBoundedAndCredentialChecked(t *testing.T) {
 	}
 	if err := copyReplayFile(overlong, filepath.Join(root, "copy-overlong.txt")); err == nil {
 		t.Fatal("超长单行必须在有界扫描时被拒绝")
+	}
+}
+
+func TestReplayMetadataReadsAreBounded(t *testing.T) {
+	oversizedChecksums := t.TempDir()
+	path := filepath.Join(oversizedChecksums, "checksums.json")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, maxReplayMetadataBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyReplay(oversizedChecksums); err == nil || !strings.Contains(err.Error(), "大小上限") {
+		t.Fatalf("超限校验清单应被拒绝：%v", err)
+	}
+
+	replay := t.TempDir()
+	manifest := filepath.Join(replay, "manifest.json")
+	if err := os.WriteFile(manifest, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(manifest, maxReplayMetadataBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := fileSHA256(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(replay, "checksums.json"),
+		[]byte(fmt.Sprintf(`{"manifest.json":%q}`, digest)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := MaterializeReplay(replay, filepath.Join(t.TempDir(), "target")); err == nil ||
+		!strings.Contains(err.Error(), "大小上限") {
+		t.Fatalf("超限回放清单应被拒绝：%v", err)
 	}
 }
 

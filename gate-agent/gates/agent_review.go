@@ -28,6 +28,7 @@ func agentReviewPrompt(skill, runID string) string {
 - 先读取 evidence/review-request.json、evidence/diff.patch、工具结论和相关源码
 - 如果业务仓存在 knowledge/README.md，只按索引加载当前改动相关的说明
 - review-request.json 的 harness_required 列出必需 Harness Skill；必须实际执行，version 使用对应 SKILL.md 的 sha256，artifact 必须满足该 Skill 的证据要求
+- review-request.json 的 advisor.triggers 列出按需第二意见的触发条件；非空时实际调用 advisor.allowed 中的适用 Skill，空列表时不得调用 Advisor
 
 ## 输出
 
@@ -38,7 +39,18 @@ func agentReviewPrompt(skill, runID string) string {
     "summary": "...",
     "findings": [],
     "previous": [],
-    "harness_calls": []
+    "harness_calls": [
+      {
+        "name": "arch-review|security-audit",
+        "version": "sha256:<SKILL.md 实际哈希>",
+        "artifact": "本次第二意见",
+        "role": "advisor",
+        "trigger": "advisor.triggers 中的一项",
+        "outcome": "ok|timeout|failed",
+        "duration_ms": 1000,
+        "error": "仅失败或超时填写"
+      }
+    ]
   },
   "evidence_refs": ["evidence/diff.patch"],
   "model": {"provider": "...", "name": "...", "version": "...", "parameters": {}},
@@ -46,6 +58,7 @@ func agentReviewPrompt(skill, runID string) string {
 }
 
 findings、previous 和 harness_calls 必须使用 Skill 中定义的字段。没有问题也要给出 summary 和空 findings。evidence_refs 必须引用本次运行目录中实际存在的证据。模型信息必须来自实际执行器；成本没有计量时显式填 0，不得猜测。不得伪造未执行的 Harness 调用。
+Advisor 是可选第二意见，不替代主审查。没有触发条件时省略 role=advisor 的调用。超时或失败保留主审查原 findings 和状态，只记录 outcome、duration_ms 与 error；Advisor 结论不能自动把准入升级为 PASS，也不能自行制造 HIGH。
 `, runID, skill, runID)
 }
 
@@ -94,9 +107,14 @@ func AgentReview(
 	if err != nil {
 		return nil, evaluation.AdapterExecution{}, err
 	}
-	skill, err := os.ReadFile(resolvedSkill)
+	skill, truncated, err := contracts.ReadRegularFile(resolvedSkill, maxGateSkillBytes)
 	if err != nil {
 		return nil, evaluation.AdapterExecution{}, contracts.Errorf("无法读取门禁 Skill：%v", err)
+	}
+	if truncated {
+		return nil, evaluation.AdapterExecution{}, contracts.Errorf(
+			"门禁 Skill 超过 %d 字节大小上限", maxGateSkillBytes,
+		)
 	}
 	execution := evaluation.RunAgentAdapter(evaluation.AdapterRequest{
 		Agent: "gate", CaseName: record.RunID, Runner: runner, Args: args,

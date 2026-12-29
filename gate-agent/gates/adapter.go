@@ -3,13 +3,14 @@ package gate
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 
 	contracts "tayamaagent.local/platform/contracts"
 	evaluation "tayamaagent.local/platform/evaluation"
 	agentruntime "tayamaagent.local/platform/runtime"
 )
+
+const maxGateSkillBytes int64 = 4 << 20
 
 func gateAdapterPrompt(skill, runID string) string {
 	return fmt.Sprintf(`# 门禁 Agent 回测
@@ -46,7 +47,7 @@ func gateAdapterPrompt(skill, runID string) string {
   "cost": {"amount": 0, "currency": "USD"}
 }
 
-evidence_refs 必须来自本题运行目录、review-request.json 的 evidence_refs 或本次 diff；引用回放包等其他运行产物会记入无关证据评测。模型信息必须来自实际执行器；成本没有计量时显式填 0，不得猜测。
+evidence_refs 必须逐项取自 review-request.json 的 evidence_refs，不得加入其他运行产物，包括本次新生成的测试日志；引用其他文件会记入无关证据评测。可以运行验证命令并在理由中说明结果，但不要把新文件加入 evidence_refs。模型信息必须来自实际执行器；成本没有计量时显式填 0，不得猜测。
 review-request.json 的 harness_required 列出必需的 Harness Skill；必须实际执行，version 使用对应 SKILL.md 的 sha256，artifact 必须分别包含 ## Spec 和 ## Standards。不得伪造未执行的调用。
 `, skill, runID)
 }
@@ -62,9 +63,14 @@ func runGateAdapter(repo string, record *agentruntime.Run, runner string, args [
 			Outcome: evaluation.AdapterOutcomeNotRun, Reason: skillErr.Error(),
 		}, nil
 	}
-	skill, err := os.ReadFile(skillFile)
+	skill, truncated, err := contracts.ReadRegularFile(skillFile, maxGateSkillBytes)
 	if err != nil {
 		return evaluation.AdapterExecution{}, contracts.Errorf("无法读取门禁 Skill：%v", err)
+	}
+	if truncated {
+		return evaluation.AdapterExecution{}, contracts.Errorf(
+			"门禁 Skill 超过 %d 字节大小上限", maxGateSkillBytes,
+		)
 	}
 	return evaluation.RunAgentAdapter(evaluation.AdapterRequest{
 		Agent: "gate", CaseName: record.RunID, Runner: runner, Args: args,

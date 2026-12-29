@@ -16,6 +16,8 @@ import (
 
 var commandKey = map[string]string{"lint": "lint", "unit-test": "test"}
 
+const maxSourceFileBytes int64 = 4 << 20
+
 var (
 	findingLocation = regexp.MustCompile(`((?:[A-Za-z]:)?[^\s:"'()<>|]+\.[A-Za-z]\w*):(\d+)(?::\d+)?`)
 	findingFrame    = regexp.MustCompile(`File "([^"]+)", line (\d+)`)
@@ -51,8 +53,8 @@ func relativePath(repo, raw string) (string, bool) {
 }
 
 func sourceLine(repo, name string, line int) string {
-	data, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(name)))
-	if err != nil {
+	data, truncated, err := contracts.ReadRegularFileWithin(repo, filepath.ToSlash(name), maxSourceFileBytes)
+	if err != nil || truncated {
 		return ""
 	}
 	text := strings.ReplaceAll(strings.ToValidUTF8(string(data), "\uFFFD"), "\r\n", "\n")

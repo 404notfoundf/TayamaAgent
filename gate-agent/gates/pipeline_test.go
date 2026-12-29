@@ -42,7 +42,7 @@ type gateFixture struct {
 
 func newGateFixture(t *testing.T) *gateFixture {
 	t.Helper()
-	installTestHarnessSkills(t, "expert-reviewer", "harness-quality")
+	installTestHarnessSkills(t, "expert-reviewer", "harness-quality", "arch-review", "security-audit")
 	fixture := &gateFixture{
 		t: t, repo: filepath.Join(t.TempDir(), "业务 仓"),
 		tool: installGateTestTool(t),
@@ -279,6 +279,24 @@ func releaseHarnessSubmission() map[string]any {
 		"version":  fixtureHarnessVersion("harness-quality"),
 		"artifact": "## 真实检查\nR1-R3 来自真实门禁结果，单测命令实际执行。\n## 人工签字\n尚未签字，等待用户明确确认。",
 	}}}
+}
+
+func advisorReview(t *testing.T, trigger, outcome, errorText string, duration int) map[string]any {
+	t.Helper()
+	review := cleanReview(nil)
+	call := map[string]any{
+		"name": "arch-review", "version": fixtureHarnessVersion("arch-review"),
+		"role": "advisor", "trigger": trigger, "outcome": outcome,
+		"duration_ms": duration,
+	}
+	if outcome == "ok" {
+		call["artifact"] = "## 架构第二意见\n金额换算需要保持输入单位与输出单位一致。"
+	} else {
+		call["error"] = errorText
+	}
+	calls := contracts.Objects(review["harness_calls"])
+	review["harness_calls"] = append(calls, call)
+	return review
 }
 
 func gateStatus(result map[string]any, name string) string {
@@ -940,8 +958,90 @@ diff --git a/src/other.py b/src/other.py
 	})
 }
 
+func TestAdvisorGateTriggersAndPreservesVerdict(t *testing.T) {
+	t.Run("money change requests without blocking an unadvised pass", func(t *testing.T) {
+		fixture := newGateFixture(t)
+		fixture.goodChange()
+		first := fixture.admission("")
+		final := fixture.submit(first, cleanReview(nil))
+		if resultStatus(final) != "PASS" {
+			t.Fatalf("待补充 Advisor 不应改变原门禁状态：%v", final)
+		}
+		advisor, _ := contracts.Object(final["advisor"])
+		if contracts.String(advisor, "status") != "pending" ||
+			!strings.Contains(strings.Join(contracts.StringSlice(advisor["triggers"]), ","), "money") {
+			t.Fatalf("金额变更应命中 Advisor 并保留待补充状态：%v", advisor)
+		}
+	})
+
+	t.Run("successful second opinion records duration and artifact", func(t *testing.T) {
+		fixture := newGateFixture(t)
+		fixture.goodChange()
+		first := fixture.admission("")
+		final := fixture.submit(first, advisorReview(
+			t, "money", "ok", "", 1250,
+		))
+		if resultStatus(final) != "PASS" {
+			t.Fatalf("Advisor 不应自动改判：%v", final)
+		}
+		advisor, _ := contracts.Object(final["advisor"])
+		if contracts.String(advisor, "status") != "completed" ||
+			contracts.IntValue(advisor["duration_ms"]) != 1250 ||
+			contracts.String(advisor, "influence") != "recorded_only_does_not_change_verdict" {
+			t.Fatalf("Advisor 成功调用信息不完整：%v", advisor)
+		}
+		if len(contracts.Objects(final["harness_calls"])) != 2 {
+			t.Fatalf("最终结果应同时保留主审查与 Advisor 调用：%v", final["harness_calls"])
+		}
+	})
+
+	t.Run("timeout remains visible and does not upgrade or block", func(t *testing.T) {
+		fixture := newGateFixture(t)
+		fixture.goodChange()
+		first := fixture.admission("")
+		final := fixture.submit(first, advisorReview(
+			t, "money", "timeout", "第二意见超时", 5000,
+		))
+		if resultStatus(final) != "PASS" {
+			t.Fatalf("Advisor 超时不能改变原门禁状态：%v", final)
+		}
+		advisor, _ := contracts.Object(final["advisor"])
+		if contracts.String(advisor, "status") != "timeout" {
+			t.Fatalf("Advisor 超时未保留：%v", advisor)
+		}
+	})
+
+	t.Run("ordinary documentation change does not request advisor", func(t *testing.T) {
+		fixture := newGateFixture(t)
+		testutil.Write(t, fixture.repo, "docs/usage.md", "This guide explains local usage.\n")
+		first := fixture.admission("")
+		final := fixture.submit(first, cleanReview(nil))
+		advisor, _ := contracts.Object(final["advisor"])
+		if contracts.String(advisor, "status") != "not_triggered" {
+			t.Fatalf("普通文档变更不应触发 Advisor：%v", advisor)
+		}
+	})
+
+	t.Run("explicit user request enables second opinion without risk keywords", func(t *testing.T) {
+		fixture := newGateFixture(t)
+		testutil.Write(t, fixture.repo, "docs/usage.md", "This guide explains local usage.\n")
+		first, err := AdmissionWithAdvisor(fixture.repo, "", "", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		final := fixture.submit(first, advisorReview(
+			t, "user_requested", "ok", "", 900,
+		))
+		advisor, _ := contracts.Object(final["advisor"])
+		if contracts.String(advisor, "status") != "completed" ||
+			!strings.Contains(strings.Join(contracts.StringSlice(advisor["triggers"]), ","), "user_requested") {
+			t.Fatalf("用户显式请求应允许 Advisor：%v", final)
+		}
+	})
+}
+
 func TestGateCases(t *testing.T) {
-	installTestHarnessSkills(t, "expert-reviewer", "harness-quality")
+	installTestHarnessSkills(t, "expert-reviewer", "harness-quality", "arch-review")
 	useCaseToolPath(t)
 	_, file, _, _ := runtime.Caller(0)
 	source := filepath.Join(filepath.Dir(file), "..", "..", "gate-agent", "cases")
@@ -964,6 +1064,14 @@ func TestGateCases(t *testing.T) {
 			for _, call := range contracts.Objects(review["harness_calls"]) {
 				call["version"] = fixtureHarnessVersion(contracts.String(call, "name"))
 			}
+			if entry.Name() == "percent-semantics" {
+				calls := contracts.Objects(review["harness_calls"])
+				review["harness_calls"] = append(calls, map[string]any{
+					"name": "arch-review", "version": fixtureHarnessVersion("arch-review"),
+					"role": "advisor", "trigger": "money", "outcome": "ok",
+					"duration_ms": 1200, "artifact": "金额语义第二意见未改变门禁结论。",
+				})
+			}
 			if err := contracts.WriteJSON(reviewPath, review); err != nil {
 				t.Fatal(err)
 			}
@@ -984,5 +1092,9 @@ func TestGateCases(t *testing.T) {
 	}
 	if report.Mode != "fixture" || report.QualityEligible {
 		t.Fatalf("固定结论不能算真实 Agent 质量回测：%+v", report)
+	}
+	if report.Advisor == nil || report.Advisor.ObservedRuns < 1 ||
+		report.Advisor.CompletedRuns < 1 {
+		t.Fatalf("门禁 Case 回测未保留 Advisor 统计：%+v", report.Advisor)
 	}
 }

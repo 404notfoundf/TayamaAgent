@@ -28,6 +28,7 @@ const (
 	maxReplayFileBytes           int64 = 128 << 20
 	maxReplayExpandedBytes       int64 = 2 << 30
 	maxReplayCredentialLineBytes int64 = 1 << 20
+	maxReplayMetadataBytes       int64 = 4 << 20
 	gitArchiveTimeout                  = 10 * time.Minute
 )
 
@@ -336,9 +337,12 @@ func saveReplay(
 	if contracts.ContainsCredential(patch) {
 		return contracts.Errorf("拒绝保存包含疑似凭据的增量 diff")
 	}
-	registryData, err := os.ReadFile(registry)
+	registryData, truncated, err := contracts.ReadRegularFile(registry, maxRegistryBytes)
 	if err != nil {
 		return contracts.Errorf("无法读取注册表：%v", err)
+	}
+	if truncated {
+		return contracts.Errorf("注册表超过 %d 字节大小上限", maxRegistryBytes)
 	}
 	if contracts.ContainsCredential(string(registryData)) {
 		return contracts.Errorf("拒绝复制包含疑似凭据的注册表")
@@ -487,9 +491,12 @@ func writeReplayBytes(target string, data []byte) error {
 
 func verifyReplay(root string) error {
 	path := filepath.Join(root, "checksums.json")
-	data, err := os.ReadFile(path)
+	data, truncated, err := contracts.ReadRegularFile(path, maxReplayMetadataBytes)
 	if err != nil {
 		return contracts.Errorf("回放包缺少校验清单：%v", err)
+	}
+	if truncated {
+		return contracts.Errorf("回放包校验清单超过 %d 字节大小上限", maxReplayMetadataBytes)
 	}
 	checksums := map[string]string{}
 	if err := json.Unmarshal(data, &checksums); err != nil {
@@ -623,9 +630,14 @@ func MaterializeReplay(replayDir, target string) error {
 	if err := verifyReplay(replayDir); err != nil {
 		return err
 	}
-	data, err := os.ReadFile(filepath.Join(replayDir, "manifest.json"))
+	data, truncated, err := contracts.ReadRegularFile(
+		filepath.Join(replayDir, "manifest.json"), maxReplayMetadataBytes,
+	)
 	if err != nil {
 		return err
+	}
+	if truncated {
+		return contracts.Errorf("回放清单超过 %d 字节大小上限", maxReplayMetadataBytes)
 	}
 	var manifest replayManifest
 	if err := json.Unmarshal(data, &manifest); err != nil {
@@ -668,38 +680,14 @@ func MaterializeReplay(replayDir, target string) error {
 	return nil
 }
 
-func cleanupSandbox(path string) {
-	root, err := filepath.Abs(os.TempDir())
+func workspaceFromReplay(replayDir string) (*agentruntime.CacheDirectoryLease, error) {
+	workspace, err := agentruntime.CreateCacheDirectory("gate-replay", "sandbox-")
 	if err != nil {
-		return
+		return nil, err
 	}
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return
-	}
-	if !strings.HasPrefix(filepath.Base(absolute), "tayama-gate-") {
-		return
-	}
-	relative, err := filepath.Rel(root, absolute)
-	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-		return
-	}
-	directory, err := contracts.OpenDirectoryRoot(root, false)
-	if err != nil {
-		return
-	}
-	defer directory.Close()
-	_ = contracts.RemoveAllAtRoot(directory, relative)
-}
-
-func workspaceFromReplay(replayDir string) (string, error) {
-	workspace, err := os.MkdirTemp("", "tayama-gate-sandbox-")
-	if err != nil {
-		return "", err
-	}
-	if err := MaterializeReplay(replayDir, workspace); err != nil {
-		cleanupSandbox(workspace)
-		return "", err
+	if err := MaterializeReplay(replayDir, workspace.Path); err != nil {
+		_ = workspace.Close()
+		return nil, err
 	}
 	return workspace, nil
 }
@@ -708,20 +696,18 @@ func workspaceFromRepo(
 	ctx context.Context,
 	repo, base, patch string,
 	input map[string]any,
-) (string, error) {
-	parent, err := os.MkdirTemp("", "tayama-gate-snapshot-")
+) (*agentruntime.CacheDirectoryLease, error) {
+	parent, err := agentruntime.CreateCacheDirectory("gate-replay", "snapshot-")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	replayDir := filepath.Join(parent, "replay")
+	defer parent.Close()
+	replayDir := filepath.Join(parent.Path, "replay")
 	registry := filepath.Join(repo, "gates", "registry.yml")
 	if err := saveReplay(ctx, repo, replayDir, base, patch, input, registry); err != nil {
-		cleanupSandbox(parent)
-		return "", err
+		return nil, err
 	}
-	workspace, err := workspaceFromReplay(replayDir)
-	cleanupSandbox(parent)
-	return workspace, err
+	return workspaceFromReplay(replayDir)
 }
 
 func currentPatch(repo, base string) (string, error) {

@@ -27,14 +27,14 @@ go build -buildvcs=false -o tayama-gate.exe .
 在 Cursor 中说“跑门禁”或“能不能放行”，由 `.cursor/skills/gate-agent/SKILL.md` 驱动。也可以直接运行：
 
 ```bash
-tayama-gate admission --repo-root <业务仓>
+tayama-gate admission --repo-root <业务仓> [--advisor]
 tayama-gate review-agent --repo-root <业务仓> --run-id <id> --runner <Agent执行器> [--json]
 tayama-gate review --repo-root <业务仓> --run-id <id> --file <审查结论.json>
 tayama-gate release --repo-root <业务仓> [--admission-run-id <准入id>] [--file <release-draft.json>] [--signoff-by <签字人>] [--json]
 tayama-gate sync-branch --repo-root <业务仓> --strategy merge|rebase
 tayama-gate feedback --repo-root <业务仓> --run-id <id> --comment "..." --expected "..." --reason <分类> --expected-status <状态> [--expected-finding "HIGH|file|关键词"]
 tayama-gate case --repo-root <业务仓> --run-id <id> --output <Case目录> --name <名称>
-tayama-gate backtest --cases-dir <Case目录> --runner <Agent执行器> [--grader <评分器>] [--repeats 3] [--output <报告.json>] [--history-dir <目录>]
+tayama-gate backtest --cases-dir <Case目录> --runner <Agent执行器> [--advisor] [--grader <评分器>] [--repeats 3] [--output <报告.json>] [--history-dir <目录>]
 tayama-gate history --case <Case名> [--history-dir <目录>]
 tayama-gate review-queue [--history-dir <目录>] [--output <复核队列.json>]
 tayama-gate review-resolve --history-dir <目录> --report-id <报告ID> [--report-sha256 <摘要>] --case <Case名> --run <序号> --decision keep-expectation|update-case|fix-grader --comment "..." --by <复核人>
@@ -79,6 +79,8 @@ tayama-gate prune --repo-root <业务仓> --keep 20 [--max-age-days 30] [--max-s
 
 Harness 版本必须匹配程序找到的 SKILL.md 原始内容 SHA-256。查找位置包括 CURSOR_HOME 下的 skills、用户 Cursor/Agents/Codex Skill 目录和业务仓 Skill 目录。找不到文件或摘要不匹配时，调用无效并保持 PARTIAL。
 
+门禁 Advisor 默认关闭，只按需给出第二意见。准入增量中的代码或配置文件实际出现事务、幂等、金额或鉴权相关路径、新增行或删除行时，`review-request.json` 会记录命中的触发项；纯文档变更不会仅因出现这些词语而自动触发。用户仍可用 `admission --advisor` 对任意变更显式请求。外部 Agent 仅在触发列表非空时实际调用允许的 `arch-review` 或 `security-audit`，并以 `role=advisor`、`trigger`、`outcome`、`duration_ms` 记录。成功调用需要产物；超时或失败需要 `error`。结果卡和 `result.json` 的 `advisor` 汇总触发原因、状态、调用次数与耗时，明确标注它不会自动改变准入结论；没有触发条件时不能出现 Advisor 调用。
+
 Adapter 子进程只继承运行所需的系统路径、用户配置目录和显式 Adapter 参数，不继承其他宿主环境变量。最终模型执行器可显式接收 `CURSOR_API_KEY`；该变量不会传给 Gate 的业务脚本沙箱。
 
 ## 反馈与回测
@@ -88,6 +90,8 @@ Adapter 子进程只继承运行所需的系统路径、用户配置目录和显
 `case` 会先校验原运行的不可变回放包，再自动恢复 `base/`、复制 `change/` 和删除清单，写入完整 `case.yml`、`feedback.json`、`origin.json` 与 Trace。无需手工重建 `base/` 或 `change/`。`backtest` 随后会启动真实 Agent 执行器，把固定增量、工具结果和当前 Skill 交给模型重新审查。使用 `--baseline` 可以比较两次报告中的修复项、回归项和新增或移除的 Case。
 
 真实模式必须配置 `--runner` 或 `TAYAMA_AGENT_RUNNER`，并由独立的评分步骤检查人工确认的期望答案和 rubric。评分器默认使用同一个执行器，可用 `--grader`、`--grader-arg` 或 `TAYAMA_GRADER_RUNNER` 改配。执行器从标准输入读取提示词，在工作目录中运行模型，并把结果写到 `TAYAMA_ADAPTER_OUTPUT`。它会收到 `TAYAMA_ADAPTER_REPO`、`TAYAMA_ADAPTER_EVIDENCE`、`TAYAMA_ADAPTER_PROMPT` 和 `TAYAMA_ADAPTER_SKILL`。发布包提供 Cursor CLI 适配脚本，内部以只读规划模式调用 `agent`；不在 `PATH` 时用 `CURSOR_AGENT_BIN` 指定。
+
+`--advisor` 把本次回测开放为用户显式请求第二意见，并在报告的运行环境中记录该开关。省略时仍按改动内容自动判断是否触发，因此可以对同一高风险 Case 分别运行关闭和显式开启 Advisor 的对照回测。
 
 Windows 安装后：
 
@@ -108,7 +112,7 @@ tayama-gate backtest --cases-dir <Case目录> \
 
 适配器的 stdout、stderr 分别最多保留末尾 1 MiB，结果文件最多读取 4 MiB。超过结果上限或没有结果文件且标准输出被截断时记为 `PARTIAL`。
 
-每个 Case 的 `case.yml` 保存来源、预算、人工确认的期望答案、允许状态、目标 finding 和版本化 rubric。真实 Case 必须标记 `provenance: real`，写明可追溯的 `origin` 信息，并保留完整 `base/`、`change/` 和 `origin.json`。干净增量把 `expect.findings` 设为 `[]`，任何额外的模型 finding 都会记为误报：
+每个 Case 的 `case.yml` 保存来源、预算、人工确认的期望答案、允许状态、目标 finding 和版本化 rubric。真实 Case 必须标记 `provenance: real`，写明可追溯的 `origin` 信息，并保留完整 `base/`、`change/` 和 `origin.json`。干净增量把 `expect.findings` 设为 `[]`，任何额外的模型 finding 都会记为误报。`contains` 要求每个关键词都按字面出现，`contains_groups` 要求命中每个关键词组，而组内任一关键词命中即可，用于覆盖同义表达。两种匹配都只是字面子串，不使用正则表达式：
 
 ```yaml
 provenance: real
@@ -125,7 +129,9 @@ expect:
   findings:
     - severity: HIGH
       file: src/price.py
-      contains: [百分比未换算]
+      contains_groups:
+        - [百分比, 百分数]
+        - [未换算, 未除以 100, 直接相乘]
 rubric:
   version: "1"
   confirmed_by: case-owner
@@ -149,7 +155,16 @@ rubric:
     "findings": [],
     "previous": [],
     "harness_calls": [
-      {"name": "expert-reviewer", "version": "sha256:...", "artifact": "## Spec\n...\n## Standards\n..."}
+      {"name": "expert-reviewer", "version": "sha256:...", "artifact": "## Spec\n...\n## Standards\n..."},
+      {
+        "name": "arch-review",
+        "version": "sha256:...",
+        "artifact": "第二意见",
+        "role": "advisor",
+        "trigger": "money",
+        "outcome": "ok",
+        "duration_ms": 1000
+      }
     ]
   },
   "evidence_refs": ["evidence/diff.patch"],

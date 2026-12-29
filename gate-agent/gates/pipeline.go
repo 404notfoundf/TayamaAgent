@@ -232,11 +232,13 @@ func finishAdmission(repo string, record agentruntime.RunRecord, extraWarnings [
 	}
 	evidence := []string{"evidence/diff.patch"}
 	var reviewQuality any
+	var advisor any
 	var harnessCalls any = []any{}
 	for _, result := range results {
 		evidence = append(evidence, contracts.StringSlice(result["evidence_refs"])...)
 		if contracts.String(result, "gate_id") == "review" {
 			reviewQuality = result["quality"]
+			advisor = result["advisor"]
 			if value, present := result["harness_calls"]; present {
 				harnessCalls = value
 			}
@@ -246,7 +248,7 @@ func finishAdmission(repo string, record agentruntime.RunRecord, extraWarnings [
 		"run_id": record.Identifier(), "mode": "admission", "status": status, "reason": reason,
 		"scope": scope, "gates": gateSummary(results), "findings": findings,
 		"warnings": warnings, "human_action": action, "evidence_refs": evidence,
-		"compare": nil, "harness_calls": harnessCalls,
+		"compare": nil, "harness_calls": harnessCalls, "advisor": advisor,
 	}
 	if reviewQuality != nil {
 		result["review_quality"] = reviewQuality
@@ -261,11 +263,23 @@ func finishAdmission(repo string, record agentruntime.RunRecord, extraWarnings [
 }
 
 func Admission(repoRoot, baseline, previous string) (map[string]any, error) {
-	return admission(repoRoot, baseline, previous, true)
+	return admission(repoRoot, baseline, previous, false, true)
 }
 
-func admission(repoRoot, baseline, previous string, bindWorkflow bool) (map[string]any, error) {
-	record, repo, err := start(repoRoot, "admission", baseline, previous, nil, bindWorkflow)
+// AdmissionWithAdvisor records an explicit user request for a second opinion.
+func AdmissionWithAdvisor(repoRoot, baseline, previous string, requested bool) (map[string]any, error) {
+	return admission(repoRoot, baseline, previous, requested, true)
+}
+
+func admission(
+	repoRoot, baseline, previous string,
+	advisorRequested, bindWorkflow bool,
+) (map[string]any, error) {
+	extra := map[string]any{}
+	if advisorRequested {
+		extra["advisor_requested"] = true
+	}
+	record, repo, err := start(repoRoot, "admission", baseline, previous, extra, bindWorkflow)
 	if err != nil {
 		return nil, err
 	}
@@ -303,9 +317,14 @@ func admission(repoRoot, baseline, previous string, bindWorkflow bool) (map[stri
 		if captureErr != nil {
 			return captureErr
 		}
-		patch, captureErr := os.ReadFile(filepath.Join(record.Evidence, "diff.patch"))
+		patch, truncated, captureErr := contracts.ReadRegularFile(
+			filepath.Join(record.Evidence, "diff.patch"), agentruntime.MaxGitOutputBytes,
+		)
 		if captureErr != nil {
 			return captureErr
+		}
+		if truncated {
+			return contracts.Errorf("增量补丁超过 %d 字节大小上限", agentruntime.MaxGitOutputBytes)
 		}
 		return saveReplay(
 			replayCtx, repo, replayDir, base, string(patch), input,
@@ -379,7 +398,7 @@ func admission(repoRoot, baseline, previous string, bindWorkflow bool) (map[stri
 			ID: gateID, Command: config.Commands[commandKey[gateID]],
 			Prepare: config.Commands["prepare"], Ranges: area["changed_lines"],
 			SkipReason: skipReason,
-			Materialize: func(context.Context) (string, error) {
+			Materialize: func(context.Context) (*agentruntime.CacheDirectoryLease, error) {
 				return workspaceFromReplay(replayDir)
 			},
 		}
@@ -628,8 +647,8 @@ func ReleaseRun(
 			ID: "unit-test", Command: config.Commands["test"],
 			Prepare: config.Commands["prepare"], Ranges: map[string]any{},
 			SkipReason: skipReason,
-			Materialize: func(ctx context.Context) (string, error) {
-				var workspace string
+			Materialize: func(ctx context.Context) (*agentruntime.CacheDirectoryLease, error) {
+				var workspace *agentruntime.CacheDirectoryLease
 				_, err := captureStableWorkspace(repo, base, func(snapshot workspaceSnapshot) error {
 					if snapshot != initialSnapshot {
 						return contracts.Errorf("工作区在准出检查期间发生变化，请重新运行 admission")

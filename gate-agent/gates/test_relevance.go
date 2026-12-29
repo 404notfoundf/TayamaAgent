@@ -2,12 +2,13 @@ package gate
 
 import (
 	"io/fs"
-	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+
+	contracts "tayamaagent.local/platform/contracts"
 )
 
 var (
@@ -72,8 +73,10 @@ func relatedTestGap(workspace string, files []string) string {
 			}
 		}
 		if !matched && extension == ".rs" {
-			body, err := os.ReadFile(filepath.Join(workspace, filepath.FromSlash(name)))
-			matched = err == nil && inlineTests.Match(body)
+			body, truncated, err := contracts.ReadRegularFileWithin(
+				workspace, filepath.ToSlash(name), maxSourceFileBytes,
+			)
+			matched = err == nil && !truncated && inlineTests.Match(body)
 		}
 		if !matched {
 			if len(candidates) == 0 {
