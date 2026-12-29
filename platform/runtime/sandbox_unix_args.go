@@ -13,6 +13,10 @@ var unixSandboxTempDirs = []string{
 }
 
 func unixSandboxArguments(workspace, tempRoot string, readRoots []string) []string {
+	return unixSandboxArgumentsWithFiles(workspace, tempRoot, readRoots, nil)
+}
+
+func unixSandboxArgumentsWithFiles(workspace, tempRoot string, readRoots, readFiles []string) []string {
 	arguments := []string{
 		"--die-with-parent",
 		"--new-session",
@@ -39,6 +43,15 @@ func unixSandboxArguments(workspace, tempRoot string, readRoots []string) []stri
 	for _, name := range unixSandboxTempDirs {
 		directory := path.Join(tempRoot, name)
 		arguments = append(arguments, "--dir", directory)
+	}
+	for _, file := range readFiles {
+		if file == "" || file == "/" || path.Clean(file) != file {
+			continue
+		}
+		for _, directory := range missingPathParents(file) {
+			arguments = append(arguments, "--dir", directory)
+		}
+		arguments = append(arguments, "--ro-bind", file, file)
 	}
 	arguments = append(arguments, "--proc", "/proc", "--dev", "/dev")
 	for _, directory := range missingPathParents(workspace) {

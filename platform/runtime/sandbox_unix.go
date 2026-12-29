@@ -43,7 +43,7 @@ func runIsolatedCommand(command, cwd string, timeout float64) CommandResult {
 	if err != nil {
 		return isolationUnavailable(fmt.Errorf("无法定位门禁副本：%w", err))
 	}
-	readRoots, err := unixSandboxReadRootsForCommand(command, workspace)
+	readRoots, readFiles, err := unixSandboxReadRootsForCommand(command, workspace)
 	if err != nil {
 		return isolationUnavailable(err)
 	}
@@ -51,7 +51,7 @@ func runIsolatedCommand(command, cwd string, timeout float64) CommandResult {
 	if err != nil {
 		return isolationUnavailable(fmt.Errorf("缺少 bubblewrap（bwrap）"))
 	}
-	arguments := unixSandboxArguments(workspace, unixSandboxTempRoot, readRoots)
+	arguments := unixSandboxArgumentsWithFiles(workspace, unixSandboxTempRoot, readRoots, readFiles)
 	arguments[len(arguments)-1] = command
 	ctx, cancel := context.WithTimeout(
 		context.Background(), time.Duration(timeout*float64(time.Second)),
@@ -71,8 +71,9 @@ func runIsolatedCommand(command, cwd string, timeout float64) CommandResult {
 	return commandResult(command, timeout, waitErr, output.String(), timedOut)
 }
 
-func unixSandboxReadRootsForCommand(command, workspace string) ([]string, error) {
+func unixSandboxReadRootsForCommand(command, workspace string) ([]string, []string, error) {
 	roots := []string{}
+	files := []string{}
 	seen := map[string]bool{}
 	for _, root := range unixSandboxReadRoots {
 		if info, err := os.Stat(root); err == nil && info.IsDir() {
@@ -82,30 +83,35 @@ func unixSandboxReadRootsForCommand(command, workspace string) ([]string, error)
 	}
 	token := commandToken(command)
 	if token == "" || builtins[strings.ToLower(token)] {
-		return roots, nil
+		return roots, files, nil
 	}
 	executable, err := exec.LookPath(token)
 	if err != nil {
-		return roots, nil
+		return roots, files, nil
 	}
 	executable, err = filepath.Abs(executable)
 	if err != nil {
-		return nil, fmt.Errorf("无法定位命令工具：%w", err)
+		return nil, nil, fmt.Errorf("无法定位命令工具：%w", err)
 	}
 	if resolved, resolveErr := filepath.EvalSymlinks(executable); resolveErr == nil {
 		executable = resolved
 	}
 	if within(workspace, executable) || unixPathCovered(executable, roots) {
-		return roots, nil
+		return roots, files, nil
 	}
 	root := unixExecutableRoot(executable)
 	if unixBroadReadRoot(root) {
-		return nil, fmt.Errorf("命令工具位于无法安全授权的目录：%s", executable)
+		info, statErr := os.Stat(executable)
+		if statErr != nil || !info.Mode().IsRegular() {
+			return nil, nil, fmt.Errorf("命令工具不是可读取的普通文件：%s", executable)
+		}
+		files = append(files, executable)
+		return roots, files, nil
 	}
 	if !seen[root] {
 		roots = append(roots, root)
 	}
-	return roots, nil
+	return roots, files, nil
 }
 
 func unixPathCovered(target string, roots []string) bool {

@@ -42,6 +42,25 @@ func TestUnixSandboxArgumentsRejectUncleanReadRoots(t *testing.T) {
 	}
 }
 
+func TestUnixSandboxBindsOnlyRequestedBroadRootExecutable(t *testing.T) {
+	tool := "/tmp/runner/gate-test-tool"
+	arguments := unixSandboxArgumentsWithFiles(
+		"/workspace", unixSandboxTempRoot, []string{"/usr"}, []string{tool},
+	)
+	found := false
+	for index := 0; index+2 < len(arguments); index++ {
+		if arguments[index] == "--ro-bind" && arguments[index+1] == "/tmp" {
+			t.Fatalf("sandbox mounted all of /tmp: %v", arguments[index:index+3])
+		}
+		if arguments[index] == "--ro-bind" && arguments[index+1] == tool && arguments[index+2] == tool {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("sandbox did not bind the requested executable: %v", arguments)
+	}
+}
+
 func TestPrependSandboxPathKeepsExistingPath(t *testing.T) {
 	tool := filepath.Join(t.TempDir(), "tool")
 	environment := prependSandboxPath([]string{"PATH=existing"}, []string{tool})
