@@ -45,14 +45,19 @@ func TestUnixSandboxArgumentsRejectUncleanReadRoots(t *testing.T) {
 func TestUnixSandboxBindsOnlyRequestedBroadRootExecutable(t *testing.T) {
 	tool := "/tmp/runner/gate-test-tool"
 	arguments := unixSandboxArgumentsWithFiles(
-		"/workspace", unixSandboxTempRoot, []string{"/usr"}, []string{tool},
+		"/workspace",
+		unixSandboxTempRoot,
+		[]string{"/usr"},
+		[]unixSandboxFileMount{{Path: tool, Descriptor: 3, Mode: 0o755}},
 	)
 	found := false
-	for index := 0; index+2 < len(arguments); index++ {
+	for index := 0; index+4 < len(arguments); index++ {
 		if arguments[index] == "--ro-bind" && arguments[index+1] == "/tmp" {
 			t.Fatalf("sandbox mounted all of /tmp: %v", arguments[index:index+3])
 		}
-		if arguments[index] == "--ro-bind" && arguments[index+1] == tool && arguments[index+2] == tool {
+		if arguments[index] == "--perms" && arguments[index+1] == "0755" &&
+			arguments[index+2] == "--ro-bind-data" && arguments[index+3] == "3" &&
+			arguments[index+4] == tool {
 			found = true
 		}
 	}

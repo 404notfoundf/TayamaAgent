@@ -1,6 +1,11 @@
 package runtime
 
-import "path"
+import (
+	"fmt"
+	"os"
+	"path"
+	"strconv"
+)
 
 const unixSandboxTempRoot = "/tmp/tayama-sandbox"
 
@@ -16,7 +21,17 @@ func unixSandboxArguments(workspace, tempRoot string, readRoots []string) []stri
 	return unixSandboxArgumentsWithFiles(workspace, tempRoot, readRoots, nil)
 }
 
-func unixSandboxArgumentsWithFiles(workspace, tempRoot string, readRoots, readFiles []string) []string {
+type unixSandboxFileMount struct {
+	Path       string
+	Descriptor int
+	Mode       os.FileMode
+}
+
+func unixSandboxArgumentsWithFiles(
+	workspace, tempRoot string,
+	readRoots []string,
+	readFiles []unixSandboxFileMount,
+) []string {
 	arguments := []string{
 		"--die-with-parent",
 		"--new-session",
@@ -45,13 +60,20 @@ func unixSandboxArgumentsWithFiles(workspace, tempRoot string, readRoots, readFi
 		arguments = append(arguments, "--dir", directory)
 	}
 	for _, file := range readFiles {
-		if file == "" || file == "/" || path.Clean(file) != file {
+		if file.Path == "" || file.Path == "/" || path.Clean(file.Path) != file.Path {
 			continue
 		}
-		for _, directory := range missingPathParents(file) {
+		for _, directory := range missingPathParents(file.Path) {
 			arguments = append(arguments, "--dir", directory)
 		}
-		arguments = append(arguments, "--ro-bind", file, file)
+		if file.Mode.Perm() == 0 {
+			file.Mode = 0o500
+		}
+		arguments = append(
+			arguments,
+			"--perms", fmt.Sprintf("%04o", file.Mode.Perm()),
+			"--ro-bind-data", strconv.Itoa(file.Descriptor), file.Path,
+		)
 	}
 	arguments = append(arguments, "--proc", "/proc", "--dev", "/dev")
 	for _, directory := range missingPathParents(workspace) {
