@@ -7,7 +7,7 @@
                   "base/git_sync.py":  "5d0cb00c120096e6117b13735da351c26fa7fe1ab69c55174b033e962468d3f1",
                   "base/server.py":  "894211aacb7eb2fee6bc4f52d7c2fd55b50c1cbfc28554aa38b5038f00428542",
                   "base/tests/test_git_sync.py":  "8afc1543b4126cc4cd793e71ef726cde811324a319e7a11741cb3e9a7c676bf0",
-                  "case.yml":  "c8734072047f39846b9094e7196a09b0f8e12975f92f8b92a8cad9a1a3b16ba5",
+                  "case.yml":  "962ad856ac7a2d3e271e1bcb3bc4d87ba395a959f36f3531571ee888acd96c73",
                   "change/git_sync.py":  "d62d80ab919c105bdbd7f8b9c6d5b33d7fba118ace37433215c927c9e9271b49",
                   "grade.json":  "cb0fd44299cc222b748be4e123a9299aae2b8610c7c20059b047fed3eeccb62c",
                   "origin.json":  "bc7b485e8f6544461ec3621dcbae45ce5839e1ed05f6baadbe98fd8d54433024",

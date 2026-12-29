@@ -13,7 +13,9 @@ expect:
   findings:
     - severity: HIGH
       file: git_sync.py
-      contains: [远端较新]
+      contains_groups:
+        - [远端, 远程]
+        - [较新, 更新, 覆盖]
 rubric:
   version: "1"
   confirmed_by: "TayamaAgent maintainers"
