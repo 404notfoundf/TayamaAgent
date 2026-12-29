@@ -189,6 +189,14 @@ func TestContainsCredential(t *testing.T) {
 		`case "toggle-token": {`,
 		`{"showToken":false,"hasToken":false,"rememberToken":false}`,
 		"permissions:\n  id-token: write",
+		"JWT_SECRET=dev-secret-change-me",
+		"from fastapi.security import HTTPBearer\r\nfrom app.models import User",
+		"# oauth | bearer\r\naccess_token_encrypted: Mapped[str]",
+		"bearer_token: str = \"\"\nhas_token: boolean\naccess_token: string",
+		`headers={"Authorization": f"Bearer {access_token}"}`,
+		`return { access_token: DEMO_TOKEN, user: DEMO_USER }`,
+		"DEEPSEEK_API_KEY=sk-your-key",
+		`DEMO_TOKEN = "demo.eyJzdWIiOiIxIn0.demo"`,
 	} {
 		if ContainsCredential(text) {
 			t.Fatalf("测试占位值不应阻断回放：%s", text)
@@ -206,6 +214,8 @@ func TestRedactionCoversPrefixedCredentialFields(t *testing.T) {
 		"rememberToken: false\nrememberToken = true",
 		`case "toggle-token": {`,
 		"permissions:\n  id-token: write",
+		"JWT_SECRET=dev-secret-change-me",
+		`DEMO_TOKEN = "demo.eyJzdWIiOiIxIn0.demo"`,
 	}, "\n")
 	redacted := RedactText(text)
 	for _, secret := range []string{"plainvalue"} {
@@ -227,6 +237,12 @@ func TestRedactionCoversPrefixedCredentialFields(t *testing.T) {
 	}
 	if !strings.Contains(redacted, "permissions:\n  id-token: write") {
 		t.Fatalf("GitHub OIDC 权限被误脱敏：%s", redacted)
+	}
+	if !strings.Contains(redacted, "JWT_SECRET=dev-secret-change-me") {
+		t.Fatalf("显式 change-me 占位值被误脱敏：%s", redacted)
+	}
+	if !strings.Contains(redacted, `DEMO_TOKEN = "demo.eyJzdWIiOiIxIn0.demo"`) {
+		t.Fatalf("显式 demo 占位值被误脱敏：%s", redacted)
 	}
 	sensitive := RedactText(`rememberToken = "plainvalue"`)
 	if strings.Contains(sensitive, "plainvalue") || !strings.Contains(sensitive, "[REDACTED]") {

@@ -7,8 +7,8 @@ import (
 
 var (
 	urlCredentialPattern    = regexp.MustCompile(`(?i)(https?://[^/\s:@]+:)[^@\s/]+@`)
-	bearerCredentialPattern = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/-]+=*`)
-	basicCredentialPattern  = regexp.MustCompile(`(?i)(Basic\s+)[A-Za-z0-9+/]{8,}=*`)
+	bearerCredentialPattern = regexp.MustCompile(`(?i)(\bBearer[ \t]+)[A-Za-z0-9._~+/-]+=*`)
+	basicCredentialPattern  = regexp.MustCompile(`(?i)(\bBasic[ \t]+)[A-Za-z0-9+/]{8,}=*`)
 	knownTokenPattern       = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b`)
 	privateKeyPattern       = regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----.*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----`)
 )
@@ -25,7 +25,7 @@ var secretPatterns = []struct {
 }
 
 var credentialAssignmentPattern = regexp.MustCompile(
-	`(?i)((?:^|[^A-Za-z0-9_])["']?)([A-Za-z_][A-Za-z0-9_.-]*)(["']?[ \t]*[:=][ \t]*)(("[^"\r\n]*")|('[^'\r\n]*')|([^\s"',;}\]]+))`,
+	`(?i)((?:^|[^A-Za-z0-9_])["']?)([A-Za-z_][A-Za-z0-9_.-]*)(["']?[ \t]*[:=][ \t]*)(([fFrRbBuU]{0,2}"[^"\r\n]*")|([fFrRbBuU]{0,2}'[^'\r\n]*')|([^\s"',;}\]]+))`,
 )
 
 func RedactText(text string) string {
@@ -43,7 +43,8 @@ func ContainsCredential(text string) bool {
 		if len(parts) < 8 || !credentialFieldName(parts[2]) {
 			continue
 		}
-		if credentialNonLiteralValue(parts[4]) || credentialPlaceholderName(parts[2]) ||
+		if credentialNonLiteralValue(parts[4]) || credentialTypeValue(parts[3], parts[4]) ||
+			credentialPlaceholderName(parts[2]) ||
 			credentialVariableReference(parts[2], parts[4]) ||
 			credentialPermissionValue(parts[2], parts[4]) {
 			continue
@@ -80,7 +81,8 @@ func redactAssignments(text string) string {
 			return match
 		}
 		value := parts[4]
-		if credentialNonLiteralValue(value) || credentialPlaceholderName(parts[2]) ||
+		if credentialNonLiteralValue(value) || credentialTypeValue(parts[3], value) ||
+			credentialPlaceholderName(parts[2]) ||
 			credentialVariableReference(parts[2], value) ||
 			credentialPermissionValue(parts[2], value) {
 			return match
@@ -160,10 +162,29 @@ func credentialPermissionValue(name, value string) bool {
 	}
 }
 
+func credentialTypeValue(separator, value string) bool {
+	trimmed := strings.TrimSpace(value)
+	if strings.ContainsAny(trimmed, `"'`) {
+		return false
+	}
+	operator := strings.Trim(strings.TrimSpace(separator), `"'`)
+	if strings.Contains(operator, "=") || !strings.HasPrefix(operator, ":") {
+		return false
+	}
+	trimmed = strings.ToLower(strings.TrimRight(trimmed, `),;[]`))
+	switch trimmed {
+	case "str", "string", "bool", "boolean", "int", "integer", "float", "number",
+		"any", "unknown", "none", "null":
+		return true
+	default:
+		return false
+	}
+}
+
 func credentialPlaceholderName(name string) bool {
 	lower := strings.ToLower(name)
 	for _, marker := range []string{
-		"test", "mock", "fake", "dummy", "fixture", "example",
+		"test", "mock", "fake", "dummy", "fixture", "example", "demo",
 	} {
 		if strings.HasPrefix(lower, marker) {
 			return true
@@ -174,7 +195,7 @@ func credentialPlaceholderName(name string) bool {
 		if runes[index-1] >= 'a' && runes[index-1] <= 'z' &&
 			runes[index] >= 'A' && runes[index] <= 'Z' {
 			word := strings.ToLower(string(runes[index:]))
-			for _, marker := range []string{"test", "mock", "fake", "dummy", "fixture", "example"} {
+			for _, marker := range []string{"test", "mock", "fake", "dummy", "fixture", "example", "demo"} {
 				if strings.HasPrefix(word, marker) {
 					return true
 				}
@@ -191,7 +212,10 @@ func credentialVariableReference(name, value string) bool {
 	}
 	suffix := credentialFieldSuffix(name)
 	candidate := compact(value)
-	return suffix != "" && strings.HasSuffix(candidate, suffix)
+	if suffix != "" && strings.HasSuffix(candidate, suffix) {
+		return true
+	}
+	return strings.HasSuffix(compact(name), "token") && strings.HasSuffix(candidate, "token")
 }
 
 func credentialMinimum(name string) int {
@@ -227,7 +251,7 @@ func credentialReference(value string) bool {
 			return true
 		}
 	}
-	return strings.ContainsAny(lower, "()[]")
+	return strings.ContainsAny(lower, "()[]{}")
 }
 
 func credentialValue(match string) string {
@@ -252,6 +276,9 @@ func credentialValue(match string) string {
 
 func credentialPlaceholder(value string) bool {
 	lower := strings.ToLower(strings.Trim(strings.TrimSpace(value), "`\"'"))
+	if strings.Contains(strings.ReplaceAll(lower, "_", "-"), "change-me") || lower == "changeme" {
+		return true
+	}
 	for _, character := range lower {
 		if character > 127 {
 			return true
@@ -265,7 +292,8 @@ func credentialPlaceholder(value string) bool {
 	for _, prefix := range []string{
 		"example-", "example_", "dummy-", "dummy_", "fake-", "fake_",
 		"mock-", "mock_", "placeholder-", "placeholder_", "not-a-real-",
-		"replace-with-", "replace_with_", "ci-smoke-", "smoke-test-",
+		"replace-with-", "replace_with_", "your-", "your_", "sk-your-", "sk-your_",
+		"ci-smoke-", "smoke-test-",
 	} {
 		if strings.HasPrefix(lower, prefix) {
 			return true
