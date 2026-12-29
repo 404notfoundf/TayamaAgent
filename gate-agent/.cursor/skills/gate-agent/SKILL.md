@@ -21,6 +21,10 @@ description: Runs admission or release checks on the current business repository
 5. 返回 `PARTIAL` 时，按原因补全后重新提交。不得为了通过校验而删掉真实问题。
 6. 把 `card.md` 的内容告诉用户。
 
+### 按需 Advisor
+
+读取 `evidence/review-request.json` 中的 `advisor.allowed` 与 `advisor.triggers`。触发列表非空时，实际加载并执行适用且允许的 `arch-review` 或 `security-audit`，并在 `harness_calls` 追加一次独立第二意见。成功调用填写 `role=advisor`、命中的 `trigger`、`version`、`artifact`、`outcome=ok` 和实际 `duration_ms`；超时或失败分别填写 `timeout` 或 `failed`、实际 `duration_ms` 与脱敏后的 `error`。触发列表为空时不得调用 Advisor。Advisor 只影响人工判断，不得据此自动修改本次 findings 或门禁结论。
+
 ### HIGH 只用于
 
 - 校验缺失或被绕过
