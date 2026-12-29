@@ -165,6 +165,7 @@ func TestContainsCredential(t *testing.T) {
 		"Bearer test-llm-token",
 		`apiKey: "test-llm-token"`,
 		`client_secret = "example-secret"`,
+		`payload = {"password": "ci-smoke-password-1234"}`,
 		`apiKey := strings.TrimSpace(os.Getenv("ETHERSCAN_API_KEY"))`,
 		`if apiKey == "" {`,
 		`&accountapi.LoginRequest{Login: login, Password: password}`,

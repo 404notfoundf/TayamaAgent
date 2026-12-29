@@ -251,7 +251,7 @@ func credentialPlaceholder(value string) bool {
 	for _, prefix := range []string{
 		"example-", "example_", "dummy-", "dummy_", "fake-", "fake_",
 		"mock-", "mock_", "placeholder-", "placeholder_", "not-a-real-",
-		"replace-with-", "replace_with_",
+		"replace-with-", "replace_with_", "ci-smoke-", "smoke-test-",
 	} {
 		if strings.HasPrefix(lower, prefix) {
 			return true
