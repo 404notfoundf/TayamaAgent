@@ -22,7 +22,9 @@ func TestUnixSandboxRunsExactToolOutsideWorkspace(t *testing.T) {
 	if err := os.WriteFile(tool, []byte("#!/bin/sh\nprintf sandbox-ok\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	result := RunCommandIsolated(`"`+tool+`"`, workspace, 10)
+	command := `"` + tool + `"; code=$?; if [ $code -ne 0 ]; then ` +
+		`/bin/ls -la "` + tool + `"; /bin/od -An -tx1 -N32 "` + tool + `"; fi; exit $code`
+	result := RunCommandIsolated(command, workspace, 10)
 	if result.NotStarted != "" || result.TimedOut || result.ExitCode == nil || *result.ExitCode != 0 {
 		t.Fatalf("精确挂载的外部工具无法运行：%+v", result)
 	}
