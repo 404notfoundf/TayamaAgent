@@ -142,12 +142,50 @@ func TestBacktestHistoryReadsLegacyCaseOnlyReport(t *testing.T) {
 	entry := history.Entries[0]
 	if entry.ReportID != "legacy-report" || entry.AverageDurationMS != 90 ||
 		entry.AverageCost["USD"] != 0.5 || entry.SuccessRate != 0.5 ||
-		entry.MeanScore != 0.75 || entry.Versions.AgentVersion != "1.0.0" {
+		entry.MeanScore != 0.75 || entry.Versions.AgentVersion != "1.0.0" ||
+		entry.Advisor != nil {
 		t.Fatalf("旧报告回退统计不正确：%+v", entry)
 	}
 	parsed, err := time.Parse(time.RFC3339Nano, entry.EvaluatedAt)
 	if err != nil || !parsed.Equal(evaluated) {
 		t.Fatalf("旧报告应使用文件时间：%q %v", entry.EvaluatedAt, err)
+	}
+}
+
+func TestBacktestHistoryRedactsCredentials(t *testing.T) {
+	root := t.TempDir()
+	report := makeHistoryReport(
+		"2026-12-25T01:00:00+08:00", "agent-1", "scorer:3", "model-1", "grader-1",
+	)
+	secret := "plain-secret-value"
+	report.Environment = map[string]any{"api_key": secret}
+	report.AbortReason = "password=" + secret
+	report.Cases[0].Model.Parameters["api_key"] = secret
+	path, err := SaveBacktestReport(root, &report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(body)
+	if strings.Contains(text, secret) || !strings.Contains(text, "[REDACTED]") {
+		t.Fatalf("回测历史包含未脱敏凭据：%s", text)
+	}
+	if _, err := VerifySavedBacktestReport(path); err != nil {
+		t.Fatalf("脱敏后的回测报告封存无效：%v", err)
+	}
+	legacyBody, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	safe, err := decodeHistoryReport(legacyBody, "legacy.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if value := safe.Cases[0].Model.Parameters["api_key"]; value != "[REDACTED]" {
+		t.Fatalf("旧历史报告读取时未脱敏：%v", value)
 	}
 }
 

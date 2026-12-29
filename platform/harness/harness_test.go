@@ -138,3 +138,96 @@ func TestRecordAllowsNoCallsWhenNoneRequired(t *testing.T) {
 		t.Fatalf("没有必需 Skill 时允许省略调用：%v %v %v", records, problems, err)
 	}
 }
+
+func TestRecordOptionalAdvisorMetadata(t *testing.T) {
+	run, err := agentruntime.CreateRun(t.TempDir(), "gate", map[string]any{"mode": "admission"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	installTestSkill(t, "expert-reviewer")
+	archReview := installTestSkill(t, "arch-review")
+	policy := Policy{
+		Agent: "gate", InputRef: "evidence/review-submitted.json",
+		Allowed: []string{"expert-reviewer"}, Required: []string{"expert-reviewer"},
+		Advisor: AdvisorPolicy{
+			Allowed: []string{"arch-review"}, Triggers: []string{"money"},
+		},
+	}
+	records, problems, err := Record(run, policy, map[string]any{
+		"harness_calls": []any{
+			map[string]any{
+				"name": "expert-reviewer", "version": installTestSkill(t, "expert-reviewer"),
+				"artifact": "primary review",
+			},
+			map[string]any{
+				"name": "arch-review", "version": archReview,
+				"artifact": "金额换算存在舍入风险", "role": "advisor",
+				"trigger": "money", "outcome": "ok", "duration_ms": 1250,
+			},
+		},
+	})
+	if err != nil || len(problems) != 0 || len(records) != 2 {
+		t.Fatalf("Advisor 调用应被记录：%v %v %v", records, problems, err)
+	}
+	summary := SummarizeAdvisor(policy.Advisor, records)
+	if contracts.String(summary, "status") != "completed" ||
+		contracts.IntValue(summary["duration_ms"]) != 1250 ||
+		!strings.Contains(strings.Join(contracts.StringSlice(summary["triggers"]), ","), "money") {
+		t.Fatalf("Advisor 摘要不完整：%v", summary)
+	}
+}
+
+func TestRecordAdvisorFailureKeepsCallEvidence(t *testing.T) {
+	run, err := agentruntime.CreateRun(t.TempDir(), "gate", map[string]any{"mode": "admission"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	archReview := installTestSkill(t, "arch-review")
+	policy := Policy{
+		Agent: "gate", Allowed: []string{"arch-review"},
+		Advisor: AdvisorPolicy{
+			Allowed: []string{"arch-review"}, Triggers: []string{"user_requested"},
+		},
+	}
+	records, problems, err := Record(run, policy, map[string]any{
+		"harness_calls": []any{map[string]any{
+			"name": "arch-review", "version": archReview, "role": "advisor",
+			"trigger": "user_requested", "outcome": "timeout",
+			"duration_ms": 5000, "error": "Advisor 在截止时间前没有完成，API_KEY=secret-advisor",
+		}},
+	})
+	if err != nil || len(problems) != 0 || len(records) != 1 {
+		t.Fatalf("Advisor 超时应保留调用证据：%v %v %v", records, problems, err)
+	}
+	if summary := SummarizeAdvisor(policy.Advisor, records); contracts.String(summary, "status") != "timeout" {
+		t.Fatalf("超时状态未保留：%v", summary)
+	}
+	if strings.Contains(contracts.String(records[0], "error"), "secret-advisor") ||
+		!strings.Contains(contracts.String(records[0], "error"), "[REDACTED]") {
+		t.Fatalf("Advisor 错误未脱敏：%v", records[0])
+	}
+}
+
+func TestRecordRejectsUntriggeredAdvisor(t *testing.T) {
+	run, err := agentruntime.CreateRun(t.TempDir(), "gate", map[string]any{"mode": "admission"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	archReview := installTestSkill(t, "arch-review")
+	records, problems, err := Record(run, Policy{
+		Agent: "gate", Allowed: []string{"arch-review"},
+		Advisor: AdvisorPolicy{Allowed: []string{"arch-review"}},
+	}, map[string]any{
+		"harness_calls": []any{map[string]any{
+			"name": "arch-review", "version": archReview, "role": "advisor",
+			"trigger": "money", "outcome": "ok", "duration_ms": 10, "artifact": "second opinion",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 0 ||
+		!strings.Contains(strings.Join(problems, "；"), "未命中 Advisor 触发条件") {
+		t.Fatalf("未触发时不能调用 Advisor：%v %v", records, problems)
+	}
+}

@@ -23,6 +23,7 @@ type Policy struct {
 	Allowed  []string
 	Required []string
 	Sections map[string][]string
+	Advisor  AdvisorPolicy
 }
 
 func Describe(required, optional []string) map[string]any {
@@ -90,10 +91,12 @@ func Record(run agentruntime.RunRecord, policy Policy, submitted map[string]any)
 	seen := map[string]bool{}
 	valid := map[string]bool{}
 	type pendingCall struct {
-		name     string
-		version  string
-		artifact string
-		index    int
+		name      string
+		version   string
+		artifact  string
+		index     int
+		advisor   advisorCallMetadata
+		isAdvisor bool
 	}
 	pending := []pendingCall{}
 
@@ -106,21 +109,41 @@ func Record(run agentruntime.RunRecord, policy Policy, submitted map[string]any)
 		}
 		name := strings.TrimSpace(contracts.String(object, "name"))
 		version := strings.TrimSpace(contracts.String(object, "version"))
-		artifact, artifactOK := object["artifact"].(string)
+		role := strings.TrimSpace(contracts.String(object, "role"))
+		if role == "" {
+			role = "primary"
+		}
+		isAdvisor := role == "advisor"
 		validItem := true
+		eligible := false
+		if role != "primary" && !isAdvisor {
+			problems = append(problems, label+" role 只能是 primary 或 advisor")
+			validItem = false
+		}
 		if name == "" {
 			problems = append(problems, label+"缺少 name")
 			validItem = false
+		} else if isAdvisor {
+			if !stringSet(policy.Advisor.Allowed)[name] {
+				problems = append(problems, fmt.Sprintf("%s 不允许调用 Advisor Skill %s", policy.Agent, name))
+				validItem = false
+			} else if len(policy.Advisor.Triggers) == 0 {
+				problems = append(problems, fmt.Sprintf("%s 未命中 Advisor 触发条件，不能调用 %s", policy.Agent, name))
+				validItem = false
+			} else {
+				eligible = true
+			}
 		} else if !allowed[name] {
 			problems = append(problems, fmt.Sprintf("%s 不允许调用 Harness Skill %s", policy.Agent, name))
 			validItem = false
 		} else {
 			seen[name] = true
+			eligible = true
 		}
 		if !versionPattern.MatchString(version) {
 			problems = append(problems, label+" version 必须是 sha256:<64 位小写十六进制>")
 			validItem = false
-		} else if name != "" && allowed[name] {
+		} else if eligible {
 			expected, err := installedSkillVersion(run.RunPath(), name)
 			if err != nil {
 				problems = append(problems, label+" "+err.Error())
@@ -130,25 +153,41 @@ func Record(run agentruntime.RunRecord, policy Policy, submitted map[string]any)
 				validItem = false
 			}
 		}
-		if !artifactOK || strings.TrimSpace(artifact) == "" {
+		metadata := advisorCallMetadata{}
+		if isAdvisor {
+			metadata, problems = parseAdvisorCall(label, object, policy.Advisor, problems)
+		}
+		artifact := ""
+		artifactOK := true
+		if value, present := object["artifact"]; present {
+			artifact, artifactOK = value.(string)
+		}
+		if !artifactOK {
+			problems = append(problems, label+" artifact 必须是字符串")
+			validItem = false
+		}
+		requireArtifact := !isAdvisor || metadata.outcome == "ok"
+		if requireArtifact && strings.TrimSpace(artifact) == "" {
 			problems = append(problems, label+"缺少 artifact")
 			validItem = false
-		} else {
-			if len([]byte(artifact)) > MaxArtifactBytes {
-				problems = append(problems, fmt.Sprintf("%s artifact 超过 %d 字节", label, MaxArtifactBytes))
+		}
+		if strings.TrimSpace(artifact) != "" && len([]byte(artifact)) > MaxArtifactBytes {
+			problems = append(problems, fmt.Sprintf("%s artifact 超过 %d 字节", label, MaxArtifactBytes))
+			validItem = false
+		}
+		for _, section := range policy.Sections[name] {
+			if !strings.Contains(artifact, section) {
+				problems = append(problems, fmt.Sprintf("%s artifact 缺少 %s", label, section))
 				validItem = false
-			}
-			for _, section := range policy.Sections[name] {
-				if !strings.Contains(artifact, section) {
-					problems = append(problems, fmt.Sprintf("%s artifact 缺少 %s", label, section))
-					validItem = false
-				}
 			}
 		}
 		if validItem {
-			valid[name] = true
+			if !isAdvisor {
+				valid[name] = true
+			}
 			pending = append(pending, pendingCall{
 				name: name, version: version, artifact: artifact, index: index + 1,
+				advisor: metadata, isAdvisor: isAdvisor,
 			})
 		}
 	}
@@ -171,16 +210,32 @@ func Record(run agentruntime.RunRecord, policy Policy, submitted map[string]any)
 	files := make([]agentruntime.RunFile, 0, len(pending)+1)
 	for _, item := range pending {
 		artifact := contracts.RedactText(item.artifact)
-		ref := fmt.Sprintf("evidence/harness/%s-%d.md", item.name, item.index)
-		files = append(files, agentruntime.RunFile{
-			Path: ref, Data: []byte(artifact), Mode: 0o644,
-		})
-		digest := sha256.Sum256([]byte(artifact))
-		hash := hex.EncodeToString(digest[:])
-		records = append(records, map[string]any{
+		ref, hash := "", ""
+		if strings.TrimSpace(artifact) != "" {
+			ref = fmt.Sprintf("evidence/harness/%s-%d.md", item.name, item.index)
+			files = append(files, agentruntime.RunFile{
+				Path: ref, Data: []byte(artifact), Mode: 0o644,
+			})
+			digest := sha256.Sum256([]byte(artifact))
+			hash = hex.EncodeToString(digest[:])
+		}
+		record := map[string]any{
 			"name": item.name, "version": item.version, "artifact": artifact,
-			"artifact_ref": ref, "artifact_sha256": hash,
-		})
+		}
+		if ref != "" {
+			record["artifact_ref"] = ref
+			record["artifact_sha256"] = hash
+		}
+		if item.isAdvisor {
+			record["role"] = "advisor"
+			record["trigger"] = item.advisor.trigger
+			record["outcome"] = item.advisor.outcome
+			record["duration_ms"] = item.advisor.durationMS
+			if item.advisor.errorText != "" {
+				record["error"] = contracts.RedactText(item.advisor.errorText)
+			}
+		}
+		records = append(records, record)
 	}
 	callsBody, err := contracts.MarshalRedactedJSON(map[string]any{
 		"agent": policy.Agent, "required": append([]string(nil), policy.Required...), "calls": records,
@@ -195,12 +250,21 @@ func Record(run agentruntime.RunRecord, policy Policy, submitted map[string]any)
 		return nil, nil, contracts.Errorf("无法保存 Harness 证据：%v", err)
 	}
 	for _, item := range records {
-		if err := run.Trace("harness_call", "ok", agentruntime.TraceOptions{
+		status := contracts.String(item, "outcome")
+		if status == "" {
+			status = "ok"
+		}
+		detail := "version=" + contracts.String(item, "version") +
+			"; artifact_sha256=" + contracts.String(item, "artifact_sha256")
+		if contracts.String(item, "role") == "advisor" {
+			detail += "; trigger=" + contracts.String(item, "trigger") +
+				"; duration_ms=" + fmt.Sprint(contracts.IntValue(item["duration_ms"]))
+		}
+		if err := run.Trace("harness_call", status, agentruntime.TraceOptions{
 			Tool:      contracts.String(item, "name"),
 			InputRef:  policy.InputRef,
 			OutputRef: contracts.String(item, "artifact_ref"),
-			Detail: "version=" + contracts.String(item, "version") +
-				"; artifact_sha256=" + contracts.String(item, "artifact_sha256"),
+			Detail:    detail,
 		}); err != nil {
 			return nil, nil, err
 		}

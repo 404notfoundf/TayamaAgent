@@ -233,6 +233,9 @@ func newBacktestReport(options BacktestOptions, suite BacktestSuite, settings ba
 	if settings.grader != "" {
 		report.Environment["grader"] = RunnerName(settings.grader)
 	}
+	if options.AdvisorRequested {
+		report.Environment["advisor_requested"] = true
+	}
 	AttachBacktestVersions(
 		&report, suite.AdapterPrompt, suite.GraderPrompt,
 		options.RunnerArgs, settings.graderArgs,

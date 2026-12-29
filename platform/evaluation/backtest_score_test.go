@@ -2,7 +2,9 @@ package evaluation
 
 import (
 	"math"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"tayamaagent.local/platform/contracts"
@@ -120,6 +122,23 @@ func TestBacktestComparisonIncludesScoreDelta(t *testing.T) {
 		current.Compare.ScoreChanges[0].DurationDeltaMS != -20 ||
 		current.Compare.ScoreChanges[0].CostChanges["USD"] != -0.5 {
 		t.Fatalf("评分前后差异不正确：%+v", current.Compare)
+	}
+}
+
+func TestAttachBacktestBaselineRejectsSymlink(t *testing.T) {
+	requireEvaluationSymlinkSupport(t)
+	baseline := BacktestReport{}
+	path := filepath.Join(t.TempDir(), "baseline.json")
+	if err := contracts.WriteJSON(path, baseline); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "linked-baseline.json")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := AttachBacktestBaseline(&BacktestReport{}, link); err == nil ||
+		!strings.Contains(err.Error(), "符号链接") {
+		t.Fatalf("回测基线必须拒绝符号链接：%v", err)
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	contracts "tayamaagent.local/platform/contracts"
@@ -23,9 +24,12 @@ import (
 const (
 	HistorySchemaVersion  = 1
 	historyLockTimeout    = 10 * time.Second
-	maxHistoryReportBytes = 64 << 20
+	historyLockRetention  = 24 * time.Hour
+	maxHistoryReportBytes = MaxBacktestReportBytes
 	maxHistorySealBytes   = 64 << 10
 )
+
+var historyLockReclaimOnce sync.Once
 
 type CaseHistory struct {
 	SchemaVersion int                `json:"schema_version"`
@@ -42,30 +46,32 @@ type CaseHistoryIssue struct {
 }
 
 type CaseHistoryEntry struct {
-	ReportID          string             `json:"report_id"`
-	EvaluatedAt       string             `json:"evaluated_at"`
-	Mode              string             `json:"mode"`
-	Runs              int                `json:"runs"`
-	ScoredRuns        int                `json:"scored_runs"`
-	Passed            bool               `json:"passed"`
-	SuccessRate       float64            `json:"success_rate"`
-	MeanScore         float64            `json:"mean_score"`
-	AverageDurationMS float64            `json:"average_duration_ms"`
-	AverageCost       map[string]float64 `json:"average_cost"`
-	Models            []AdapterModel     `json:"models"`
-	GraderModels      []AdapterModel     `json:"grader_models"`
-	Versions          BacktestVersions   `json:"versions"`
-	ModelChanged      bool               `json:"model_changed"`
-	AgentChanged      bool               `json:"agent_changed"`
-	GraderChanged     bool               `json:"grader_changed"`
-	Trend             *CaseHistoryTrend  `json:"trend,omitempty"`
+	ReportID          string                  `json:"report_id"`
+	EvaluatedAt       string                  `json:"evaluated_at"`
+	Mode              string                  `json:"mode"`
+	Runs              int                     `json:"runs"`
+	ScoredRuns        int                     `json:"scored_runs"`
+	Passed            bool                    `json:"passed"`
+	SuccessRate       float64                 `json:"success_rate"`
+	MeanScore         float64                 `json:"mean_score"`
+	AverageDurationMS float64                 `json:"average_duration_ms"`
+	AverageCost       map[string]float64      `json:"average_cost"`
+	Models            []AdapterModel          `json:"models"`
+	GraderModels      []AdapterModel          `json:"grader_models"`
+	Versions          BacktestVersions        `json:"versions"`
+	ModelChanged      bool                    `json:"model_changed"`
+	AgentChanged      bool                    `json:"agent_changed"`
+	GraderChanged     bool                    `json:"grader_changed"`
+	Advisor           *BacktestAdvisorSummary `json:"advisor,omitempty"`
+	Trend             *CaseHistoryTrend       `json:"trend,omitempty"`
 }
 
 type CaseHistoryTrend struct {
-	ScoreDelta       *float64           `json:"score_delta,omitempty"`
-	SuccessRateDelta float64            `json:"success_rate_delta"`
-	DurationDeltaMS  float64            `json:"duration_delta_ms"`
-	CostChanges      map[string]float64 `json:"cost_changes"`
+	ScoreDelta       *float64              `json:"score_delta,omitempty"`
+	SuccessRateDelta float64               `json:"success_rate_delta"`
+	DurationDeltaMS  float64               `json:"duration_delta_ms"`
+	CostChanges      map[string]float64    `json:"cost_changes"`
+	Advisor          *BacktestAdvisorDelta `json:"advisor,omitempty"`
 }
 
 type historyReport struct {
@@ -146,11 +152,10 @@ func saveBacktestReport(root string, report *BacktestReport) (string, error) {
 	if err := cleanupHistoryTemps(directory); err != nil {
 		return "", err
 	}
-	body, err := json.MarshalIndent(report, "", "  ")
+	body, err := MarshalBacktestReport(*report)
 	if err != nil {
 		return "", contracts.Errorf("无法编码回测历史：%v", err)
 	}
-	body = append(body, '\n')
 	seal := reportSeal{
 		SchemaVersion: 1, SHA256: contracts.SHA256Bytes(body), ReportID: report.ReportID,
 	}
@@ -286,19 +291,45 @@ func lockHistoryDirectory(directory string) (*contracts.FileLock, error) {
 		key = strings.ToLower(key)
 	}
 	digest := sha256.Sum256([]byte(key))
-	cache, err := os.UserCacheDir()
+	lockRoot, err := historyLockRoot()
 	if err != nil {
-		cache = os.TempDir()
+		return nil, err
 	}
-	lockRoot := filepath.Join(cache, "TayamaAgent", "locks", "backtest-history")
-	lock, err := contracts.AcquireFileLock(
-		filepath.Join(lockRoot, hex.EncodeToString(digest[:])+".lock"),
+	lock, err := contracts.AcquireFileLockInDirectory(
+		lockRoot,
+		hex.EncodeToString(digest[:])+".lock",
 		historyLockTimeout,
 	)
 	if err != nil {
 		return nil, contracts.Errorf("无法锁定回测历史目录：%v", err)
 	}
+	historyLockReclaimOnce.Do(func() {
+		_, _ = contracts.ReclaimFileLocks(
+			lockRoot,
+			time.Now().Add(-historyLockRetention),
+			false,
+		)
+	})
 	return lock, nil
+}
+
+func ReclaimHistoryLocks(
+	modifiedBefore time.Time,
+	dryRun bool,
+) (contracts.FileLockCleanup, error) {
+	root, err := historyLockRoot()
+	if err != nil {
+		return contracts.FileLockCleanup{}, err
+	}
+	return contracts.ReclaimFileLocks(root, modifiedBefore, dryRun)
+}
+
+func historyLockRoot() (string, error) {
+	cache, err := contracts.CacheRoot()
+	if err != nil {
+		return "", contracts.Errorf("无法定位回测历史锁目录：%v", err)
+	}
+	return filepath.Join(cache, "locks", "backtest-history"), nil
 }
 
 func cleanupHistoryTemps(directory *os.Root) error {
@@ -571,7 +602,7 @@ func LoadCaseHistory(root, agent, caseName string) (CaseHistory, error) {
 			AverageDurationMS: item.summary.AverageDurationMS,
 			AverageCost:       averageCaseCost(item.summary),
 			Models:            item.models, GraderModels: item.graders,
-			Versions: item.agentID,
+			Versions: item.agentID, Advisor: item.summary.Advisor,
 		}
 		if previous != nil {
 			historyEntry.AgentChanged = item.agentID.AgentVersion != previous.agentID.AgentVersion ||
@@ -589,6 +620,12 @@ func LoadCaseHistory(root, agent, caseName string) (CaseHistory, error) {
 			if item.summary.ScoredRuns > 0 && previous.summary.ScoredRuns > 0 {
 				delta := item.summary.MeanScore - previous.summary.MeanScore
 				trend.ScoreDelta = &delta
+			}
+			if item.summary.Advisor != nil && previous.summary.Advisor != nil {
+				delta := backtestAdvisorDelta(
+					*previous.summary.Advisor, *item.summary.Advisor,
+				)
+				trend.Advisor = &delta
 			}
 			historyEntry.Trend = trend
 		}
@@ -619,7 +656,11 @@ func decodeHistoryReport(data []byte, name string) (BacktestReport, error) {
 	if err := json.Unmarshal(data, &report); err != nil {
 		return report, contracts.Errorf("历史报告无效 %s：%v", filepath.Base(name), err)
 	}
-	return report, nil
+	safe, err := redactBacktestReport(report)
+	if err != nil {
+		return BacktestReport{}, contracts.Errorf("历史报告脱敏失败 %s：%v", filepath.Base(name), err)
+	}
+	return safe, nil
 }
 
 func historyVersions(report BacktestReport) BacktestVersions {

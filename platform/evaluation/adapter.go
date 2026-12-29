@@ -505,8 +505,8 @@ func RunGraderAdapter(request AdapterRequest) GraderExecution {
 	}
 }
 
-func ReadGraderResponse(path string) (GraderResponse, error) {
-	data, err := os.ReadFile(path)
+func ReadGraderResponse(root *os.Root, relative string) (GraderResponse, error) {
+	data, err := readBacktestFileAtRoot(root, relative, MaxBacktestArtifactBytes)
 	if err != nil {
 		return GraderResponse{}, contracts.Errorf("无法读取评分器结果：%v", err)
 	}
