@@ -144,29 +144,29 @@ func copyLogs(repo string, record *agentruntime.Run, paths []string) ([]textEntr
 		if !filepath.IsAbs(source) {
 			source = filepath.Join(repo, raw)
 		}
-		data, truncated, err := contracts.ReadRegularFile(source, maxLogFileBytes)
+		capture, err := loadLogCapture(source)
 		if err != nil {
 			warning := "日志读取失败：" + raw + "（" + err.Error() + "）"
 			warnings = append(warnings, warning)
 			_ = record.Trace("copy_log", "failed", agentruntime.TraceOptions{InputRef: raw, Detail: err.Error()})
 			continue
 		}
-		if truncated {
-			detail := "超过 " + strconv.FormatInt(maxLogFileBytes, 10) + " 字节大小上限"
-			warnings = append(warnings, "日志读取失败："+raw+"（"+detail+"）")
-			_ = record.Trace("copy_log", "failed", agentruntime.TraceOptions{InputRef: raw, Detail: detail})
-			continue
-		}
-		text := contracts.RedactText(normalizeText(data))
+		text := contracts.RedactText(capture.Text)
 		text = contracts.RedactText(text)
 		if strings.TrimSpace(text) == "" {
 			warnings = append(warnings, "日志为空："+raw)
 			_ = record.Trace("copy_log", "failed", agentruntime.TraceOptions{InputRef: raw, Detail: "日志为空"})
 			continue
 		}
+		evidence := capture.Evidence
+		if !capture.Streamed {
+			evidence = excerpt(text, failurePoint(text))
+		}
+		evidence = contracts.RedactText(evidence)
+		evidence = contracts.RedactText(evidence)
 		ref := "evidence/log-" + strconv.Itoa(index+1) + ".txt"
 		if err := record.WriteFiles([]agentruntime.RunFile{{
-			Path: ref, Data: []byte(excerpt(text, failurePoint(text))), Mode: 0o644,
+			Path: ref, Data: []byte(evidence), Mode: 0o644,
 		}}); err != nil {
 			return nil, nil, contracts.Errorf("无法复制日志：%v", err)
 		}
