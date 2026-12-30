@@ -42,7 +42,7 @@ func output(view workflow.View, err error, stdout, stderr io.Writer) int {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "用法：tayama-workflow <start|status|resume|finish|attach|signoff|ci|knowledge|cache|insights|observability|version> [options]")
+		fmt.Fprintln(stderr, "用法：tayama-workflow <start|status|resume|finish|attach|signoff|ci|quality|knowledge|cache|insights|observability|version> [options]")
 		return 2
 	}
 	if args[0] == "version" || args[0] == "--version" {
@@ -130,6 +130,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	case "ci":
 		return runCI(args[1:], stdout, stderr)
+
+	case "quality":
+		return runQuality(args[1:], stdout, stderr)
 
 	case "knowledge":
 		return runKnowledge(args[1:], stdout, stderr)

@@ -324,10 +324,11 @@ func ciEnvironmentFrom(parent []string, workflowID, baseline string) []string {
 		}
 	}
 	values := map[string]string{
-		"TAYAMA_BASELINE":     strings.TrimSpace(baseline),
-		"TAYAMA_TRIGGER_KIND": "ci",
-		"TAYAMA_TRIGGER_BY":   ciEnvironmentValue(parent, "TAYAMA_TRIGGER_BY"),
-		"TAYAMA_WORKFLOW_ID":  workflowID,
+		"TAYAMA_ADMISSION_ACTIONS_RUN_ID": ciEnvironmentValue(parent, "TAYAMA_ADMISSION_ACTIONS_RUN_ID"),
+		"TAYAMA_BASELINE":                 strings.TrimSpace(baseline),
+		"TAYAMA_TRIGGER_KIND":             "ci",
+		"TAYAMA_TRIGGER_BY":               ciEnvironmentValue(parent, "TAYAMA_TRIGGER_BY"),
+		"TAYAMA_WORKFLOW_ID":              workflowID,
 	}
 	if strings.TrimSpace(values["TAYAMA_TRIGGER_BY"]) == "" {
 		values["TAYAMA_TRIGGER_BY"] = "ci"
