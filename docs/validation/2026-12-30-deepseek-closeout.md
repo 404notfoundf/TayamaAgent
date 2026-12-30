@@ -17,8 +17,8 @@ Artifact 都下载到 D 盘验证目录，最终审查和准出运行仍以业�
 TayamaAgent 主仓 CI `52641400286` 在 Ubuntu、Windows 测试和双平台打包均通过，提交为
 `8c0351056771ae5dff4d1d72b5e00cbb771dbd7d`。
 
-OfferBuddy PR 最新提交为 `af58229`，业务应用 CI `52651113474` 的后端、前端、sandbox 和
-compose 检查全部通过。Tayama 准入工作流 `52651113497` 在 GitHub 托管 Ubuntu Runner 上成功，
+OfferBuddy PR 首次复跑的提交为 `af58229`，业务应用 CI `52651113474` 的后端、前端、sandbox
+和 compose 检查全部通过。Tayama 准入工作流 `52651113497` 在 GitHub 托管 Ubuntu Runner 上成功，
 使用 `bwrap`，Artifact `18200146184` 中包含隐藏文件
 `evidence/replay/change/.github/workflows/tayama-admission.yml`，Gate run 为
 `20261230-010410-gate-01`。该准入运行执行了真实的 3 个 `unittest`。
@@ -64,8 +64,39 @@ GitHub 托管的最终审查和受保护发布仍保留为待办。用户明确�
 回放和结果保存可信原始字节、来源类型、引用、提交 SHA、blob OID 和摘要；准出重新校验并
 复用准入固化的注册表。旧准入缺少这些来源证据时 R1 保持 `NOT_RUN`。本地回归已覆盖
 “删除 review/unit-test 或把命令改为 no-op”、删除候选注册表、仅注释变化、基线缺少注册表、
-显式 PR head 自授权以及准出复用可信策略；真实 OfferBuddy 工作流仍应在新的 GitHub Runner
-上复跑后关闭对应验收项。
+显式 PR head 自授权以及准出复用可信策略。
+
+### 可信注册表修复后的真实 Runner 复跑
+
+TayamaAgent 修复已推送到 `main`，提交为
+`76e097d6f66d013cbb8f06fc5ecc3792884b6701`。OfferBuddy 原先的基线没有注册表，因此先把
+受审的同一份 `gates/registry.yml` 以独立提交 `e5398fba9eecbd05d5adb970285fcfc58df05128`
+写入 `main` 作为可信 bootstrap；PR 分支 `tayama/bootstrap-actions` 再合并该基线，并把
+TayamaAgent checkout、Action 版本以及准入 `baseline` 和 `registry-ref` 全部固定到不可变
+提交。复跑 PR head 为 `30a65de1679a27da92b8d2454a39003db8c50e1c`，只改工作流和契约测试。
+
+GitHub 托管 Ubuntu Runner 的 Tayama admission 工作流
+[`52662586963`](https://github.com/404notfoundf/OfferBuddy/actions/runs/52662586963)
+成功，Artifact `18203393850` 已下载到
+`D:/go/working/my/ai/TayamaValidation/offerbuddy-52662586963`。Gate run 为
+`20261230-022554-gate-01`，工作流为 `20261230-022554-workflow-01`：
+
+- `scope`、`lint` 和真实 `unit-test` 为 `PASS`，`review` 为 `PARTIAL`；整体
+  `human_action=submit_review`，没有把等待模型审查写成通过。
+- `evidence/registry-source.json` 记录 `source=explicit`，`ref` 和 `commit` 均为
+  `e5398fba9eecbd05d5adb970285fcfc58df05128`，blob 为
+  `6e70a4a99fc7ef4af70c54c70ae5187f01153330`，文本摘要为
+  `592929f66d1557ac69b8487d2f901835f21443281a2d39e5d6187fa9150151f1`；
+  `worktree_valid=true`、`worktree_matches=true`。
+- 回放 manifest 为 schema 2，包含准入固化并交给准出复用的可信注册表来源字段。PR 增量只剩
+  `.github/workflows/tayama-admission.yml` 和 `tests/test_tayama_ci_contract.py`，没有通过
+  PR 修改注册表自授权。
+
+同一 PR 的业务应用 CI `52662586970` 也已通过，backend、frontend、sandbox 和 compose 全部
+成功。
+
+OfferBuddy `main` 在本次核验时仍未启用分支保护。它不影响这次准入结果，但后续可改写可信
+bootstrap 基线，接入正式准入策略前应由维护者保护 `main`。
 
 ## 高风险 Advisor 前后回测
 
