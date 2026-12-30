@@ -179,11 +179,11 @@
 - [x] 工作流关联、结果产物和失败退出码在重复触发时可以安全恢复。
 - [ ] 接入至少一个真实代码托管平台，并在第二个业务仓与 Linux 环境完成实际执行。
 
-实现：`tayama-workflow ci` 是平台无关入口，自动记录编码交接、工作流和准入 `run_id`，写出 `ci-handoff.json`。等待模型审查的重复调用复用原准入；`BLOCKED`、`NOT_RUN` 和 `NEEDS_HUMAN` 有固定退出码。具体托管平台适配仍依赖真实 CI 环境。
+实现：`tayama-workflow ci` 是平台无关入口，自动记录编码交接、工作流和准入 `run_id`，写出 `ci-handoff.json`。等待模型审查的重复调用复用原准入；`BLOCKED`、`NOT_RUN` 和 `NEEDS_HUMAN` 有固定退出码。
 
-GitHub Actions 适配层已接入为仓库内复合 Action：按版本下载并校验 Release、运行 CI 准入、解析输出并上传工作流和门禁证据。调用模板使用 `pull_request` 和只读权限。真实 GitHub Runner 执行记录仍是未完成验收项。
+GitHub Actions 适配层已接入为仓库内复合 Action：按版本下载并校验 Release、运行 CI 准入、解析输出并上传工作流和门禁证据。调用模板使用 `pull_request` 和只读权限。2026-12-30 已在 OfferBuddy 的 GitHub 托管 Ubuntu Runner 完成准入、真实单测、Artifact 交接和 TayamaAgent 双平台 CI；真实 DeepSeek 最终审查又发现“准入信任 PR 内 `gates/registry.yml`”的 HIGH 安全边界问题，因此该验收项仍保持未完成，不能宣称可无条件关闭。
 
-质量报告模板已纳入共享平台和发布包，从受信任 Harness 引用加载 `harness-quality`，严格校验 Release Draft 后上传精确 Artifact。发布模板通过 Gate R5 再次核对模型调用、版本、双节产物和人工签字。仍需在可用模型密钥的环境中完成真实最终审查、质量报告和业务 Release 验收。
+质量报告模板已纳入共享平台和发布包，从受信任 Harness 引用加载 `harness-quality`，严格校验 Release Draft 后上传精确 Artifact。发布模板通过 Gate R5 再次核对模型调用、版本、双节产物和人工签字。本机已用 DeepSeek 完成真实最终审查和未签字准出验证；GitHub 托管的模型 Environment、质量报告和业务 Release 因用户暂不配置发布环境与凭据而继续保留为待办。
 
 进入条件：至少两个语言或框架不同的真实业务仓完成试跑，并补有 Linux 实际执行记录。验收：干净准入、HIGH 阻断和工具失败在 CI 中分别得到可追踪结果，CI 只负责触发和承载产物。
 
@@ -225,7 +225,7 @@ GitHub Actions 适配层已接入为仓库内复合 Action：按版本下载并�
 
 进入条件：现有 Case 表明高风险判断需要第二意见，且能测出误报或漏报收益。验收：默认流程不承担额外模型调用，触发条件、成本和第二意见对结论的影响都可回看。
 
-实现：共享 `platform/harness` 为 `harness_calls` 增加可选 Advisor 元数据，要求 `role=advisor`、实际 Skill 版本、触发原因、`ok|timeout|failed` 和 `duration_ms`；成功调用必须保存产物，失败或超时需要脱敏错误。门禁只扫描本次路径和新增行中的事务、幂等、金额、鉴权风险，并支持 `admission --advisor` 的用户显式请求；诊断只在 `likely` 或提交两份同次运行冲突证据时开放根因 Advisor。程序不会主动启动额外模型，只把触发项交给现有外部 Agent 执行器。结果中的 `advisor` 明确记录 `recorded_only_does_not_change_verdict`，缺失时保留原状态为待补充，超时或失败也不改写诊断 confidence 或门禁状态。回测按 Case 和整份报告汇总已记录 Advisor 的触发率、状态、调用数、耗时与触发原因，并写入基线差异和历史趋势；缺失字段保持未知，不计作未触发。真实收益仍须由后续高风险 Case 回测判断，未证明前不增加日常必跑调用。
+实现：共享 `platform/harness` 为 `harness_calls` 增加可选 Advisor 元数据，要求 `role=advisor`、实际 Skill 版本、触发原因、`ok|timeout|failed` 和 `duration_ms`；成功调用必须保存产物，失败或超时需要脱敏错误。门禁只扫描本次路径和新增行中的事务、幂等、金额、鉴权风险，并支持 `admission --advisor` 的用户显式请求；诊断只在 `likely` 或提交两份同次运行冲突证据时开放根因 Advisor。程序不会主动启动额外模型，只把触发项交给现有外部 Agent 执行器。结果中的 `advisor` 明确记录 `recorded_only_does_not_change_verdict`，缺失时保留原状态为待补充，超时或失败也不改写诊断 confidence 或门禁状态。回测按 Case 和整份报告汇总已记录 Advisor 的触发率、状态、调用数、耗时与触发原因，并写入基线差异和历史趋势；缺失字段保持未知，不计作未触发。2026-12-30 已用 `offerforge-status-boundary` 在 DeepSeek 上完成真实前后对照：基线 `bt-f838eaa4d75cf91ebbcb` 未触发，显式请求报告 `bt-2aab0338b9cd7f0c8906` 实际调用 `arch-review`；两者均为 `BLOCKED`、五档分 1、零漏报和零误报，Advisor 只留痕不改判。由于尚未测出质量收益，默认关闭策略不变，详见 [DeepSeek 闭环验收](../validation/2026-12-30-deepseek-closeout.md)。
 
 ### 当前不拆成独立 Agent
 
