@@ -11,7 +11,8 @@ platform/
   harness/     Harness Skill 校验、版本、产物证据与按需 Advisor 调用元数据
   knowledge/   知识基线、代码同步、对话回写、候选 patch 与健康检查
   observability/
-               可选 OTLP Trace 导出和 Langfuse 属性映射
+               可选 OTLP Trace 导出、Langfuse 属性映射和只读导出状态
+  repocontext/ 有界、脱敏、可回看的仓库上下文检索
   release/     版本快照、发布资格、激活和回退
   workflow/    可恢复的固定任务状态机和输出引用校验
   cmd/tayama-workflow/
@@ -35,6 +36,8 @@ tayama-workflow -> platform
 ## 回测执行边界
 
 `evaluation.RunBacktestSuite` 统一决定真实、离线与 fixture 模式，处理默认重复次数、预算中止、Runner 和 Skill 哈希、报告初始化以及基线比较。诊断与门禁模块只提供各自的 Case 配置解析、执行器回调、提示词快照和结论校验。修改回测运行策略时只调整共享平台，Case 领域语义仍留在对应 Agent。
+
+Advisor 比较会核对双方是否均为真实且可评分回测，以及数据集、版本和实验配置是否一致。只有基线没有未完成触发、候选在该 Case 的每一次运行中都成功执行 Advisor，且逐次运行序号、评分覆盖和实际 Agent 与评分模型身份都能对齐时，报告才给出可归因的五档分、成功率、误报漏报、证据使用、复核需求、耗时和成本变化。`attempted_runs` 与 `attempt_rate` 只统计实际调用；没有调用明细、样本集合不同或旧报告缺少字段时保持不可比较，不把缺失数据当成未触发或零差异。
 
 每次回测由一个不可变历史文件保存，并生成同名 `.sha256` 封存标记。历史查询遇到损坏或封存不一致的文件会在 `issues` 中列出并跳过，仍读取其他有效文件和旧版无封存报告。`publish` 只接受当前 Agent 的 `DefaultHistoryRoot` 目录内、可通过封存校验的候选和基线；可用 `TAYAMA_HISTORY_DIR` 统一两者目录，发布时不能只复制一个手写 JSON。
 
@@ -83,6 +86,14 @@ GitHub 适配层位于仓库 `.github/actions/tayama-ci`，支持校验和安装
 
 洞察报告只读已同意归档的会话和现有不可变回测历史，并生成新的 `knowledge` 运行及 `evidence/report.json`。它不会修改知识库、规则、提示词或期望答案。报告和归档统一由 `tayama-workflow knowledge prune` 预演或清理，引用关系会阻止误删。
 
+`insights report --max-archives` 控制实际检查的知识运行数，默认 200，硬上限 1000；读取按知识运行编号从新到旧进行，非归档知识运行同样计入扫描量。报告写明扫描截断、覆盖量、唯一会话、存在信号的会话和多版本会话，并给出 `data_sufficiency`。`usable` 只表示当前样本可用于人工观察，不表示统计充分。归档和报告从校验引用到创建、完成新运行都持有统一运行引用锁，避免来源运行在引用写入前被清理。
+
+## 仓库上下文
+
+`repocontext` 从源码位置、diff、失败文本和知识映射构造确定性的上下文包，查找调用方、相关测试、配置和 `knowledge/map.yml` 映射文档。诊断在原有证据采集后生成，门禁从回放快照生成，并按提示词顺序提供 `evidence/context/pack.json` 与各自摘录。
+
+扫描通过仓库根文件系统进行，拒绝根目录外的路径，跳过符号链接、二进制、特殊文件和常见缓存、依赖及构建目录。目录按批读取并按剩余遍历配额收缩，条目、文件数、单文件大小、总扫描量、查询词、结果数和单摘录均设有上限；查询词和摘录先脱敏再截断，未闭合或未包含边界的私钥区段也会整段遮盖。硬链接或大小写别名只按同一文件身份读取一次，摘录结果分别记录源文件是否截断以及 `excerpt_truncated`。摘录及清单写为本次运行证据并纳入完整性校验，失败只增加 warning 和 Trace，不改变诊断事实或门禁判定。
+
 ## 命令隔离
 
 门禁的准备命令和检查命令统一使用 `runtime.RunCommandIsolated`，业务仓只提供隔离副本。Windows 使用每次运行独立的无网络 AppContainer 和 Job Object，内存上限 2 GiB、进程上限 64；Linux 使用 `bwrap --unshare-all`，从空根目录只绑定必需系统目录、工具目录和可写隔离副本。命令输出只保留末尾 4 MiB，超时后终止整个进程组或进程作业。
@@ -119,3 +130,11 @@ tayama-workflow cache clean --max-age-days 7 --apply
 设置标准 OTLP/HTTP 环境变量后，诊断、门禁和工作流二进制会在运行完成后发送一个已脱敏的 Trace 摘要。配置 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` 时直接使用该地址；配置 `OTEL_EXPORTER_OTLP_ENDPOINT` 时追加 `/v1/traces`。`OTEL_EXPORTER_OTLP_TRACES_HEADERS` 和 `OTEL_EXPORTER_OTLP_HEADERS` 接受逗号分隔、值可百分号编码的请求头。
 
 导出内容只包含运行身份、应用和需求等白名单元数据、步骤状态、工具名及证据引用。仓库根目录、Trace `detail`、源码、日志、模型输入和模型参数不会导出。每次结果写入导出成功或失败状态到 `evidence/trace-export.json`，不修改 `result.json`、事实 Trace 或退出码；导出超时、响应错误和部分拒绝都不会改变诊断、门禁或工作流结论。未设置端点时 exporter 完全不运行。Langfuse 的接入示例见 [安装说明](../docs/install.md#trace-导出)。
+
+需要核对本机配置和最近运行结果时执行：
+
+```sh
+tayama-workflow observability status --repo-root . [--limit 50]
+```
+
+该命令只读最近 50 个运行，最大 500 个，分别统计 `ok`、`failed`、`missing`、`not_configured` 和 `invalid`。未配置导出时的无报告运行记为 `not_configured`，不会冒充历史失败。结果不输出 endpoint、请求头或导出报告中的原始错误文本；损坏、缺字段或超限报告记 `invalid`。

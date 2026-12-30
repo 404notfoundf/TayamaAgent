@@ -96,15 +96,26 @@ func ReadRegularFile(path string, maxBytes int64) (data []byte, truncated bool, 
 // ReadRegularFileAtRoot reads at most maxBytes from a regular file confined to
 // an already opened root.
 func ReadRegularFileAtRoot(directory *os.Root, relative string, maxBytes int64) (data []byte, truncated bool, err error) {
+	data, truncated, _, err = ReadRegularFileAtRootWithInfo(directory, relative, maxBytes)
+	return data, truncated, err
+}
+
+// ReadRegularFileAtRootWithInfo is ReadRegularFileAtRoot plus the opened file
+// identity used for deduplication.
+func ReadRegularFileAtRootWithInfo(
+	directory *os.Root,
+	relative string,
+	maxBytes int64,
+) (data []byte, truncated bool, info os.FileInfo, err error) {
 	if maxBytes < 0 {
-		return nil, false, Errorf("文件读取上限不能为负数")
+		return nil, false, nil, Errorf("文件读取上限不能为负数")
 	}
-	file, info, err := InspectFileAtRoot(directory, relative)
+	file, fileInfo, err := InspectFileAtRoot(directory, relative)
 	if err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
-	if file == nil || !info.Mode().IsRegular() {
-		return nil, false, Errorf("目标不是普通文件：%s", relative)
+	if file == nil || !fileInfo.Mode().IsRegular() {
+		return nil, false, fileInfo, Errorf("目标不是普通文件：%s", relative)
 	}
 	defer file.Close()
 
@@ -114,12 +125,12 @@ func ReadRegularFileAtRoot(directory *os.Root, relative string, maxBytes int64) 
 	}
 	data, err = io.ReadAll(reader)
 	if err != nil {
-		return nil, false, err
+		return nil, false, fileInfo, err
 	}
 	if int64(len(data)) > maxBytes {
-		return data[:int(maxBytes)], true, nil
+		return data[:int(maxBytes)], true, fileInfo, nil
 	}
-	return data, false, nil
+	return data, false, fileInfo, nil
 }
 
 func cleanRelativePath(relative string, allowCurrent bool) (string, error) {

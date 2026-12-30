@@ -12,7 +12,11 @@ import (
 	agentruntime "tayamaagent.local/platform/runtime"
 )
 
-const maxTrendCases = 20
+const (
+	maxTrendCases       = 20
+	DefaultMaxArchives  = 200
+	MaxArchiveScanLimit = 1000
+)
 
 type TrendRequest struct {
 	Agent string
@@ -20,13 +24,32 @@ type TrendRequest struct {
 }
 
 type ReportOptions struct {
-	Trends     []TrendRequest
-	HistoryDir string
+	Trends      []TrendRequest
+	HistoryDir  string
+	MaxArchives int
 }
 
 type archivedSession struct {
 	runID   string
 	session Session
+}
+
+type archivedSessionVersion struct {
+	source  string
+	id      string
+	digests map[string]bool
+	runIDs  []string
+}
+
+type archiveScan struct {
+	archives                []archivedSession
+	issues                  []map[string]any
+	availableKnowledgeRuns  int
+	scannedKnowledgeRuns    int
+	truncated               bool
+	uniqueSessions          int
+	multipleVersionSessions int
+	sessionsWithSignals     int
 }
 
 var signalRecommendations = map[string]string{
@@ -38,6 +61,13 @@ var signalRecommendations = map[string]string{
 func Report(repoRoot string, options ReportOptions) (map[string]any, error) {
 	if len(options.Trends) > maxTrendCases {
 		return nil, contracts.Errorf("最多同时读取 %d 个回测 Case 的历史", maxTrendCases)
+	}
+	maxArchives := options.MaxArchives
+	if maxArchives == 0 {
+		maxArchives = DefaultMaxArchives
+	}
+	if maxArchives < 1 || maxArchives > MaxArchiveScanLimit {
+		return nil, contracts.Errorf("--max-archives 必须在 1 到 %d 之间", MaxArchiveScanLimit)
 	}
 	root, err := agentruntime.BusinessRepoRoot(repoRoot)
 	if err != nil {
@@ -73,88 +103,138 @@ func Report(repoRoot string, options ReportOptions) (map[string]any, error) {
 		})
 		trendSpecs = append(trendSpecs, agent+":"+caseName)
 	}
-	archives, issues, err := loadArchivedSessions(root)
-	if err != nil {
-		return nil, err
-	}
-	counts := signalCounts(Session{})
-	findings := []map[string]any{}
-	referenceRunIDs := []string{}
-	for _, archive := range archives {
-		referenceRunIDs = append(referenceRunIDs, archive.runID)
-		messages := make(map[string]Message, len(archive.session.Messages))
-		for _, message := range archive.session.Messages {
-			messages[message.ID] = message
+	return agentruntime.WithRunReferenceTransaction(func(
+		transaction *agentruntime.RunReferenceTransaction,
+	) (map[string]any, error) {
+		scan, err := loadArchivedSessions(root, maxArchives)
+		if err != nil {
+			return nil, err
 		}
-		for _, signal := range archive.session.Signals {
-			counts[signal.Kind]++
-			message := messages[signal.MessageID]
-			finding := map[string]any{
-				"kind":           signal.Kind,
-				"recommendation": signalRecommendations[signal.Kind],
-				"archive_run_id": archive.runID,
-				"session_id":     archive.session.SessionID,
-				"message_id":     message.ID,
-				"evidence_ref":   "runs/" + archive.runID + "/evidence/session.json#" + message.ID,
-				"excerpt":        excerpt(message.Text, 240),
+		archives := scan.archives
+		issues := scan.issues
+		counts := signalCounts(Session{})
+		findings := []map[string]any{}
+		referenceRunIDs := []string{}
+		for _, archive := range archives {
+			referenceRunIDs = append(referenceRunIDs, archive.runID)
+			messages := make(map[string]Message, len(archive.session.Messages))
+			for _, message := range archive.session.Messages {
+				messages[message.ID] = message
 			}
-			if strings.TrimSpace(signal.Note) != "" {
-				finding["note"] = contracts.RedactText(strings.TrimSpace(signal.Note))
+			for _, signal := range archive.session.Signals {
+				counts[signal.Kind]++
+				message := messages[signal.MessageID]
+				finding := map[string]any{
+					"kind":           signal.Kind,
+					"recommendation": signalRecommendations[signal.Kind],
+					"archive_run_id": archive.runID,
+					"session_source": archive.session.Source,
+					"session_id":     archive.session.SessionID,
+					"message_id":     message.ID,
+					"evidence_ref":   "runs/" + archive.runID + "/evidence/session.json#" + message.ID,
+					"excerpt":        excerpt(message.Text, 240),
+				}
+				if strings.TrimSpace(signal.Note) != "" {
+					finding["note"] = contracts.RedactText(strings.TrimSpace(signal.Note))
+				}
+				if message.RunID != "" {
+					finding["source_run_id"] = message.RunID
+					finding["source_run_ref"] = "runs/" + message.RunID
+				}
+				findings = append(findings, finding)
 			}
-			if message.RunID != "" {
-				finding["source_run_id"] = message.RunID
-				finding["source_run_ref"] = "runs/" + message.RunID
-			}
-			findings = append(findings, finding)
 		}
-	}
-	status := "PASS"
-	if len(issues) > 0 {
-		status = "PARTIAL"
-	}
-	evidence := map[string]any{
-		"schema_version":    SchemaVersion,
-		"generated_at":      contracts.NowISO(),
-		"status":            status,
-		"archive_count":     len(archives),
-		"signal_counts":     counts,
-		"findings":          findings,
-		"score_histories":   scoreHistories,
-		"issues":            issues,
-		"reference_run_ids": referenceRunIDs,
-	}
-	evidenceBody, err := contracts.MarshalRedactedJSON(evidence)
-	if err != nil {
-		return nil, contracts.Errorf("无法编码洞察报告：%v", err)
-	}
-	run, err := agentruntime.CreateRun(root, "knowledge", map[string]any{
-		"knowledge_action": "session_insights",
-		"insights_action":  ActionReport,
-		"trend_cases":      trendSpecs,
+		status := "PASS"
+		if len(issues) > 0 {
+			status = "PARTIAL"
+		}
+		suffReasonSet := map[string]bool{}
+		if len(archives) == 0 {
+			suffReasonSet["no_archives"] = true
+		} else if len(findings) == 0 {
+			suffReasonSet["no_signals"] = true
+		}
+		if scan.truncated {
+			suffReasonSet["scan_truncated"] = true
+		}
+		suffReasons := make([]string, 0, len(suffReasonSet))
+		for _, reason := range []string{"no_archives", "no_signals", "scan_truncated"} {
+			if suffReasonSet[reason] {
+				suffReasons = append(suffReasons, reason)
+			}
+		}
+		suffStatus := "usable"
+		if len(suffReasons) > 0 {
+			suffStatus = "insufficient"
+		}
+		evidence := map[string]any{
+			"schema_version":    SchemaVersion,
+			"generated_at":      contracts.NowISO(),
+			"status":            status,
+			"truncated":         scan.truncated,
+			"archive_count":     len(archives),
+			"signal_counts":     counts,
+			"findings":          findings,
+			"score_histories":   scoreHistories,
+			"issues":            issues,
+			"reference_run_ids": referenceRunIDs,
+			"coverage": map[string]any{
+				"archive_scan_limit":        maxArchives,
+				"available_knowledge_runs":  scan.availableKnowledgeRuns,
+				"scanned_knowledge_runs":    scan.scannedKnowledgeRuns,
+				"archive_count":             len(archives),
+				"unique_session_count":      scan.uniqueSessions,
+				"multiple_version_sessions": scan.multipleVersionSessions,
+				"sessions_with_signals":     scan.sessionsWithSignals,
+			},
+			"data_sufficiency": map[string]any{
+				"status":  suffStatus,
+				"reasons": suffReasons,
+			},
+		}
+		evidenceBody, err := contracts.MarshalRedactedJSON(evidence)
+		if err != nil {
+			return nil, contracts.Errorf("无法编码洞察报告：%v", err)
+		}
+		run, err := transaction.CreateRun(root, "knowledge", map[string]any{
+			"knowledge_action": "session_insights",
+			"insights_action":  ActionReport,
+			"trend_cases":      trendSpecs,
+		})
+		if err != nil {
+			return nil, err
+		}
+		result := maps.Clone(evidence)
+		result["evidence_refs"] = []string{"evidence/report.json"}
+		result["insights_action"] = ActionReport
+		card := reportCard(run.RunID, len(archives), len(findings), len(issues), scan.truncated, suffStatus, suffReasons)
+		return transaction.FinishWithFiles(run, result, card, []agentruntime.RunFile{{
+			Path: "evidence/report.json", Data: evidenceBody, Mode: 0o644,
+		}})
 	})
-	if err != nil {
-		return nil, err
-	}
-	result := maps.Clone(evidence)
-	result["evidence_refs"] = []string{"evidence/report.json"}
-	result["insights_action"] = ActionReport
-	card := reportCard(run.RunID, len(archives), len(findings), len(issues))
-	return run.FinishWithFiles(result, card, []agentruntime.RunFile{{
-		Path: "evidence/report.json", Data: evidenceBody, Mode: 0o644,
-	}})
 }
 
-func loadArchivedSessions(root string) ([]archivedSession, []map[string]any, error) {
+func loadArchivedSessions(root string, maxArchives int) (archiveScan, error) {
 	names, err := knowledgeRunIDs(root)
 	if err != nil {
-		return nil, nil, err
+		return archiveScan{}, err
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(names)))
+	result := archiveScan{availableKnowledgeRuns: len(names)}
 	archives := []archivedSession{}
 	issues := []map[string]any{}
 	seenSessions := map[string]bool{}
 	reportedSourceRuns := map[string]bool{}
-	for _, runID := range names {
+	versions := map[string]*archivedSessionVersion{}
+	sessionsWithSignals := map[string]bool{}
+	nextName := 0
+	for index, runID := range names {
+		if result.scannedKnowledgeRuns >= maxArchives {
+			result.truncated = true
+			break
+		}
+		result.scannedKnowledgeRuns++
+		nextName = index + 1
 		run, err := agentruntime.OpenRun(root, runID)
 		if err != nil {
 			if hasSessionEvidence(root, runID) {
@@ -195,7 +275,8 @@ func loadArchivedSessions(root string) ([]archivedSession, []map[string]any, err
 			))
 			continue
 		}
-		duplicateKey := session.SessionID + "\x00" + digest
+		identity := sessionIdentity(session.Source, session.SessionID)
+		duplicateKey := identity + "\x00" + digest
 		if seenSessions[duplicateKey] {
 			issues = append(issues, reportIssue(
 				runID, "duplicate_archive", contracts.Errorf("重复的会话归档已跳过"),
@@ -219,8 +300,63 @@ func loadArchivedSessions(root string) ([]archivedSession, []map[string]any, err
 			}
 		}
 		archives = append(archives, archivedSession{runID: runID, session: session})
+		version := versions[identity]
+		if version == nil {
+			version = &archivedSessionVersion{
+				source: session.Source, id: session.SessionID, digests: map[string]bool{},
+			}
+			versions[identity] = version
+		}
+		version.digests[digest] = true
+		version.runIDs = append(version.runIDs, runID)
+		if len(session.Signals) > 0 {
+			sessionsWithSignals[identity] = true
+		}
 	}
-	return archives, issues, nil
+	if nextName < len(names) {
+		result.truncated = true
+	}
+	if result.truncated {
+		issues = append(issues, scanIssue(
+			"archive_scan_truncated",
+			contracts.Errorf("已达到归档扫描边界，尚有更早知识运行未读取"),
+		))
+	}
+	identities := make([]string, 0, len(versions))
+	for identity := range versions {
+		identities = append(identities, identity)
+	}
+	sort.Strings(identities)
+	for _, identity := range identities {
+		version := versions[identity]
+		if len(version.digests) < 2 {
+			continue
+		}
+		result.multipleVersionSessions++
+		issues = append(issues, map[string]any{
+			"code":           "multiple_session_versions",
+			"message":        "同一会话来源和编号存在多个内容版本，信号按版本分别统计",
+			"session_source": version.source,
+			"session_id":     version.id,
+			"version_count":  len(version.digests),
+			"run_ids":        version.runIDs,
+		})
+	}
+	result.archives = archives
+	result.issues = append(result.issues, issues...)
+	result.uniqueSessions = len(versions)
+	result.sessionsWithSignals = len(sessionsWithSignals)
+	return result, nil
+}
+
+func sessionIdentity(source, id string) string {
+	return source + "\x00" + id
+}
+
+func scanIssue(code string, err error) map[string]any {
+	return map[string]any{
+		"code": code, "message": contracts.RedactText(err.Error()),
+	}
 }
 
 func hasSessionEvidence(root, runID string) bool {
@@ -248,15 +384,26 @@ func excerpt(text string, limit int) string {
 	return string(runes[:limit]) + "…"
 }
 
-func reportCard(runID string, archives, findings, issues int) string {
+func reportCard(runID string, archives, findings, issues int, truncated bool,
+	sufficiency string, reasons []string) string {
 	status := "PASS"
 	if issues > 0 {
 		status = "PARTIAL"
+	}
+	truncatedText := "否"
+	if truncated {
+		truncatedText = "是"
+	}
+	reasonText := "无"
+	if len(reasons) > 0 {
+		reasonText = strings.Join(reasons, "、")
 	}
 	return "状态：" + status + "\n\n" +
 		"会话洞察报告：" + runID + "\n" +
 		"有效归档：" + strconv.Itoa(archives) + "\n" +
 		"洞察信号：" + strconv.Itoa(findings) + "\n" +
+		"扫描截断：" + truncatedText + "\n" +
+		"数据充分性：" + sufficiency + "（" + reasonText + "）\n" +
 		"数据问题：" + strconv.Itoa(issues) + "\n\n" +
 		"报告只列出人工确认的会话信号和已有不可变回测历史，供后续审核知识缺口或规则改进。它不会修改知识库、规则、提示词或期望答案。"
 }

@@ -42,6 +42,7 @@ func runInsights(args []string, stdout, stderr io.Writer) int {
 	case insights.ActionReport:
 		trends := []insights.TrendRequest{}
 		historyDir := flags.String("history-dir", "", "")
+		maxArchives := flags.Int("max-archives", insights.DefaultMaxArchives, "")
 		flags.Func("case", "", func(value string) error {
 			agent, caseName, ok := strings.Cut(value, ":")
 			if !ok || strings.TrimSpace(agent) == "" || strings.TrimSpace(caseName) == "" {
@@ -56,8 +57,12 @@ func runInsights(args []string, stdout, stderr io.Writer) int {
 		if flags.NArg() != 0 {
 			return 2
 		}
+		if *maxArchives < 1 || *maxArchives > insights.MaxArchiveScanLimit {
+			fmt.Fprintf(stderr, "--max-archives 必须在 1 到 %d 之间\n", insights.MaxArchiveScanLimit)
+			return 2
+		}
 		result, err := insights.Report(*repo, insights.ReportOptions{
-			Trends: trends, HistoryDir: *historyDir,
+			Trends: trends, HistoryDir: *historyDir, MaxArchives: *maxArchives,
 		})
 		if err != nil {
 			fmt.Fprintln(stderr, "错误："+err.Error())

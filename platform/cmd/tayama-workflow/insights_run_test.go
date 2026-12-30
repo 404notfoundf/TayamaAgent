@@ -99,3 +99,19 @@ func TestInsightsReportRejectsMalformedCaseBeforeCreatingRun(t *testing.T) {
 		t.Fatalf("无效参数不应创建报告运行：%v", err)
 	}
 }
+
+func TestInsightsReportRejectsInvalidArchiveLimitBeforeCreatingRun(t *testing.T) {
+	repo := t.TempDir()
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"insights", "report",
+		"--repo-root", repo,
+		"--max-archives", "0",
+	}, &stdout, &stderr)
+	if code != 2 || !strings.Contains(stderr.String(), "--max-archives") {
+		t.Fatalf("无效归档上限必须返回 2：%d %s", code, stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(repo, "runs")); !os.IsNotExist(err) {
+		t.Fatalf("无效归档上限不应创建报告运行：%v", err)
+	}
+}

@@ -42,7 +42,7 @@ func output(view workflow.View, err error, stdout, stderr io.Writer) int {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "用法：tayama-workflow <start|status|resume|finish|attach|signoff|ci|knowledge|cache|insights|version> [options]")
+		fmt.Fprintln(stderr, "用法：tayama-workflow <start|status|resume|finish|attach|signoff|ci|knowledge|cache|insights|observability|version> [options]")
 		return 2
 	}
 	if args[0] == "version" || args[0] == "--version" {
@@ -139,6 +139,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	case "insights":
 		return runInsights(args[1:], stdout, stderr)
+
+	case "observability":
+		return runObservability(args[1:], stdout, stderr)
 
 	default:
 		fmt.Fprintln(stderr, "未知命令："+args[0])

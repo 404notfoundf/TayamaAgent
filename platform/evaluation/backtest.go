@@ -71,11 +71,33 @@ type BacktestCompare struct {
 
 type BacktestScoreChange struct {
 	Name                      string             `json:"name"`
+	BaselineRuns              int                `json:"baseline_runs"`
+	CurrentRuns               int                `json:"current_runs"`
+	BaselineScoredRuns        int                `json:"baseline_scored_runs"`
+	CurrentScoredRuns         int                `json:"current_scored_runs"`
 	BaselineScore             float64            `json:"baseline_score"`
 	CurrentScore              float64            `json:"current_score"`
 	Delta                     float64            `json:"delta"`
+	BaselineScoreStdDev       float64            `json:"baseline_score_stddev"`
+	CurrentScoreStdDev        float64            `json:"current_score_stddev"`
+	ScoreStdDevDelta          float64            `json:"score_stddev_delta"`
 	BaselineSuccessRate       float64            `json:"baseline_success_rate"`
 	CurrentSuccessRate        float64            `json:"current_success_rate"`
+	BaselineStatusCorrectRate float64            `json:"baseline_status_correct_rate"`
+	CurrentStatusCorrectRate  float64            `json:"current_status_correct_rate"`
+	StatusCorrectRateDelta    float64            `json:"status_correct_rate_delta"`
+	BaselineFalsePositives    float64            `json:"baseline_false_positives"`
+	CurrentFalsePositives     float64            `json:"current_false_positives"`
+	FalsePositivesDelta       float64            `json:"false_positives_delta"`
+	BaselineFalseNegatives    float64            `json:"baseline_false_negatives"`
+	CurrentFalseNegatives     float64            `json:"current_false_negatives"`
+	FalseNegativesDelta       float64            `json:"false_negatives_delta"`
+	BaselineEvidenceUseRate   float64            `json:"baseline_evidence_use_rate"`
+	CurrentEvidenceUseRate    float64            `json:"current_evidence_use_rate"`
+	EvidenceUseRateDelta      float64            `json:"evidence_use_rate_delta"`
+	BaselineReviewRequired    int                `json:"baseline_review_required"`
+	CurrentReviewRequired     int                `json:"current_review_required"`
+	ReviewRequiredDelta       int                `json:"review_required_delta"`
 	BaselineAverageDurationMS float64            `json:"baseline_average_duration_ms"`
 	CurrentAverageDurationMS  float64            `json:"current_average_duration_ms"`
 	DurationDeltaMS           float64            `json:"duration_delta_ms"`
@@ -502,6 +524,7 @@ func AttachBacktestBaseline(report *BacktestReport, baselinePath string) error {
 	}
 	for name, item := range current {
 		was, exists := previous[name]
+		var scoreChange *BacktestScoreChange
 		switch {
 		case !exists:
 			result.Added = append(result.Added, name)
@@ -511,25 +534,26 @@ func AttachBacktestBaseline(report *BacktestReport, baselinePath string) error {
 			result.Regressed = append(result.Regressed, name)
 		}
 		if exists && was.ScoredRuns > 0 && item.ScoredRuns > 0 {
-			change := BacktestScoreChange{
-				Name: name, BaselineScore: was.MeanScore, CurrentScore: item.MeanScore,
-				Delta:               item.MeanScore - was.MeanScore,
-				BaselineSuccessRate: was.SuccessRate, CurrentSuccessRate: item.SuccessRate,
-				BaselineAverageDurationMS: was.AverageDurationMS,
-				CurrentAverageDurationMS:  item.AverageDurationMS,
-				DurationDeltaMS:           item.AverageDurationMS - was.AverageDurationMS,
-				BaselineAverageCost:       averageCaseCost(was),
-				CurrentAverageCost:        averageCaseCost(item),
-				CostChanges:               costDifference(averageCaseCost(item), averageCaseCost(was)),
-			}
+			change := backtestScoreChange(name, was, item)
 			result.ScoreChanges = append(result.ScoreChanges, change)
+			scoreChange = &change
 		}
-		if exists && was.Advisor != nil && item.Advisor != nil &&
-			was.Advisor.ObservedRuns > 0 && item.Advisor.ObservedRuns > 0 {
-			result.AdvisorChanges = append(result.AdvisorChanges, BacktestAdvisorChange{
-				Name: name, Baseline: *was.Advisor, Current: *item.Advisor,
-				Delta: backtestAdvisorDelta(*was.Advisor, *item.Advisor),
-			})
+		if exists && (was.Advisor != nil || item.Advisor != nil) {
+			issues := advisorComparisonIssues(
+				baseline, *report, name, was.Advisor, item.Advisor, was.ScoredRuns > 0 && item.ScoredRuns > 0,
+			)
+			delta := BacktestAdvisorDelta{}
+			if was.Advisor != nil && item.Advisor != nil {
+				delta = backtestAdvisorDelta(*was.Advisor, *item.Advisor)
+			}
+			change := BacktestAdvisorChange{
+				Name: name, Baseline: was.Advisor, Current: item.Advisor,
+				Delta: delta, Comparable: len(issues) == 0, Issues: issues,
+			}
+			if change.Comparable {
+				change.QualityChange = scoreChange
+			}
+			result.AdvisorChanges = append(result.AdvisorChanges, change)
 		}
 	}
 	for name := range previous {
@@ -549,6 +573,45 @@ func AttachBacktestBaseline(report *BacktestReport, baselinePath string) error {
 	})
 	report.Compare = result
 	return nil
+}
+
+func backtestScoreChange(name string, baseline, current BacktestCaseSummary) BacktestScoreChange {
+	return BacktestScoreChange{
+		Name:                      name,
+		BaselineRuns:              baseline.Runs,
+		CurrentRuns:               current.Runs,
+		BaselineScoredRuns:        baseline.ScoredRuns,
+		CurrentScoredRuns:         current.ScoredRuns,
+		BaselineScore:             baseline.MeanScore,
+		CurrentScore:              current.MeanScore,
+		Delta:                     current.MeanScore - baseline.MeanScore,
+		BaselineScoreStdDev:       baseline.ScoreStdDev,
+		CurrentScoreStdDev:        current.ScoreStdDev,
+		ScoreStdDevDelta:          current.ScoreStdDev - baseline.ScoreStdDev,
+		BaselineSuccessRate:       baseline.SuccessRate,
+		CurrentSuccessRate:        current.SuccessRate,
+		BaselineStatusCorrectRate: baseline.StatusCorrectRate,
+		CurrentStatusCorrectRate:  current.StatusCorrectRate,
+		StatusCorrectRateDelta:    current.StatusCorrectRate - baseline.StatusCorrectRate,
+		BaselineFalsePositives:    baseline.AverageFalsePositives,
+		CurrentFalsePositives:     current.AverageFalsePositives,
+		FalsePositivesDelta:       current.AverageFalsePositives - baseline.AverageFalsePositives,
+		BaselineFalseNegatives:    baseline.AverageFalseNegatives,
+		CurrentFalseNegatives:     current.AverageFalseNegatives,
+		FalseNegativesDelta:       current.AverageFalseNegatives - baseline.AverageFalseNegatives,
+		BaselineEvidenceUseRate:   baseline.EvidenceUseRate,
+		CurrentEvidenceUseRate:    current.EvidenceUseRate,
+		EvidenceUseRateDelta:      current.EvidenceUseRate - baseline.EvidenceUseRate,
+		BaselineReviewRequired:    baseline.ReviewRequired,
+		CurrentReviewRequired:     current.ReviewRequired,
+		ReviewRequiredDelta:       current.ReviewRequired - baseline.ReviewRequired,
+		BaselineAverageDurationMS: baseline.AverageDurationMS,
+		CurrentAverageDurationMS:  current.AverageDurationMS,
+		DurationDeltaMS:           current.AverageDurationMS - baseline.AverageDurationMS,
+		BaselineAverageCost:       averageCaseCost(baseline),
+		CurrentAverageCost:        averageCaseCost(current),
+		CostChanges:               costDifference(averageCaseCost(current), averageCaseCost(baseline)),
+	}
 }
 
 func averageCaseCost(summary BacktestCaseSummary) map[string]float64 {
@@ -583,6 +646,7 @@ func backtestCaseSummaries(report *BacktestReport) map[string]BacktestCaseSummar
 	if len(report.CaseSummaries) > 0 {
 		result := map[string]BacktestCaseSummary{}
 		for _, item := range report.CaseSummaries {
+			item.Advisor = normalizeBacktestAdvisorSummary(item.Advisor)
 			if item.Advisor == nil {
 				item.Advisor = summarizeBacktestAdvisors(caseItems[item.Name])
 			}

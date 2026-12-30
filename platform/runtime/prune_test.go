@@ -184,6 +184,64 @@ func TestSaveFeedbackParticipatesInRunReferenceLock(t *testing.T) {
 	}
 }
 
+func TestRunReferenceTransactionHoldsLockThroughCreateAndFinish(t *testing.T) {
+	repo := t.TempDir()
+	now := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
+	targetID := "20260101-000000-diagnose-01"
+	writePruneRecord(t, repo, targetID, "diagnose", now.Add(-72*time.Hour), false)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	transactionDone := make(chan error, 1)
+	go func() {
+		_, err := WithRunReferenceTransaction(func(
+			transaction *RunReferenceTransaction,
+		) (struct{}, error) {
+			run, createErr := transaction.CreateRun(repo, "knowledge", map[string]any{
+				"knowledge_action": "transaction-test",
+			})
+			if createErr != nil {
+				return struct{}{}, createErr
+			}
+			if _, finishErr := transaction.FinishWithFiles(
+				run, map[string]any{"status": "PASS"}, "", nil,
+			); finishErr != nil {
+				return struct{}{}, finishErr
+			}
+			close(entered)
+			<-release
+			return struct{}{}, nil
+		})
+		transactionDone <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("运行引用事务发生锁重入或超时")
+	}
+
+	pruneDone := make(chan error, 1)
+	go func() {
+		_, err := PruneRunsWithOptions(repo, PruneOptions{
+			Agent: "diagnose", Keep: 0, DryRun: false, Now: now,
+		})
+		pruneDone <- err
+	}()
+	select {
+	case err := <-pruneDone:
+		close(release)
+		t.Fatalf("事务释放引用锁前 prune 不应完成：%v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	if err := <-transactionDone; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-pruneDone; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPruneRunsUsesTotalSize(t *testing.T) {
 	repo := t.TempDir()
 	now := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)

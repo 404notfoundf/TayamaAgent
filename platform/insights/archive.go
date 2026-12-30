@@ -210,43 +210,47 @@ func Archive(repoRoot string, session Session, consent bool) (map[string]any, er
 	if err != nil {
 		return nil, err
 	}
-	referenceRunIDs, err := verifyReferencedRuns(root, session)
-	if err != nil {
-		return nil, err
-	}
 	body, err := contracts.MarshalRedactedJSON(session)
 	if err != nil {
 		return nil, contracts.Errorf("无法编码脱敏会话：%v", err)
 	}
 	counts := signalCounts(session)
-	run, err := agentruntime.CreateRun(root, "knowledge", map[string]any{
-		"knowledge_action": "session_archive",
-		"insights_action":  ActionArchive,
-		"session_id":       session.SessionID,
-		"session_source":   session.Source,
-		"consent":          true,
-		"retention_policy": "knowledge-prune",
+	return agentruntime.WithRunReferenceTransaction(func(
+		transaction *agentruntime.RunReferenceTransaction,
+	) (map[string]any, error) {
+		referenceRunIDs, err := verifyReferencedRuns(root, session)
+		if err != nil {
+			return nil, err
+		}
+		run, err := transaction.CreateRun(root, "knowledge", map[string]any{
+			"knowledge_action": "session_archive",
+			"insights_action":  ActionArchive,
+			"session_id":       session.SessionID,
+			"session_source":   session.Source,
+			"consent":          true,
+			"retention_policy": "knowledge-prune",
+		})
+		if err != nil {
+			return nil, err
+		}
+		result := map[string]any{
+			"status":            "PASS",
+			"evidence_refs":     []string{"evidence/session.json"},
+			"insights_action":   ActionArchive,
+			"session_id":        session.SessionID,
+			"session_source":    session.Source,
+			"consent":           true,
+			"retention_policy":  "knowledge-prune",
+			"message_count":     len(session.Messages),
+			"signal_counts":     counts,
+			"session_sha256":    contracts.SHA256Bytes(body),
+			"reference_run_ids": referenceRunIDs,
+		}
+		card := archiveCard(run.RunID, session, counts)
+		return transaction.FinishWithFiles(run, result, card, []agentruntime.RunFile{{
+			Path: "evidence/session.json", Data: body, Mode: 0o644,
+		}})
 	})
-	if err != nil {
-		return nil, err
-	}
-	result := map[string]any{
-		"status":            "PASS",
-		"evidence_refs":     []string{"evidence/session.json"},
-		"insights_action":   ActionArchive,
-		"session_id":        session.SessionID,
-		"session_source":    session.Source,
-		"consent":           true,
-		"retention_policy":  "knowledge-prune",
-		"message_count":     len(session.Messages),
-		"signal_counts":     counts,
-		"session_sha256":    contracts.SHA256Bytes(body),
-		"reference_run_ids": referenceRunIDs,
-	}
-	card := archiveCard(run.RunID, session, counts)
-	return run.FinishWithFiles(result, card, []agentruntime.RunFile{{
-		Path: "evidence/session.json", Data: body, Mode: 0o644,
-	}})
 }
 
 func verifyReferencedRuns(root string, session Session) ([]string, error) {
