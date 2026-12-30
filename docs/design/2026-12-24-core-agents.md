@@ -8,12 +8,12 @@
 
 | 项 | 决定 |
 |---|---|
-| 宿主 | Cursor Skill |
+| 宿主 | 通用 Agent Skill；Codex、Cursor 和其他 Runner 均可作为可选执行器 |
 | 第一期核心 Agent | 2 个：诊断、门禁 |
 | 知识库 | 第一期不实现完整 `knowledge/`，也不做知识 Agent |
 | 业务仓入口 | 只保留一份短 `AGENTS.md`，写清如何触发诊断和门禁 |
 | 仓库边界 | 诊断、门禁各为独立 Go 模块和可执行文件；业务事实留在业务仓 |
-| 编码 | 继续使用现有 Cursor 编码会话 |
+| 编码 | 继续使用当前 Agent 编码会话，平台不绑定某个供应商 |
 | 编排 | 固定流水线，由程序和 Skill 步骤驱动 |
 | 门禁基线 | 当前业务仓默认分支 |
 | 诊断范围 | 本地失败：失败命令、测试输出、日志、最近 diff |
@@ -284,7 +284,7 @@ runs/<run_id>/
 ## 7. 诊断 Agent
 
 仓库：`diagnose-agent`  
-Skill：`diagnose-agent/.cursor/skills/diagnose-agent/SKILL.md`  
+Skill：`diagnose-agent/skills/diagnose-agent/SKILL.md`（中性源码位置；安装后位于 `TAYAMA_SKILL_HOME/skills/diagnose-agent/SKILL.md`）
 作用对象：当前业务仓
 
 ### 7.1 职责
@@ -300,7 +300,7 @@ diagnose-agent/
     pipeline.go            # 采集、候选、复核、补丁决定
     collect.go             # 命令输出、日志、源码、diff
     rules.go               # 确定性校验，只产候选
-  .cursor/skills/diagnose-agent/
+  skills/diagnose-agent/
     SKILL.md
     analysis.md            # 复核指引
   cases/                   # 固定现场
@@ -376,7 +376,7 @@ run_id：
 ## 8. 门禁 Agent
 
 仓库：`gate-agent`  
-Skill：`gate-agent/.cursor/skills/gate-agent/SKILL.md`  
+Skill：`gate-agent/skills/gate-agent/SKILL.md`（中性源码位置；安装后位于 `TAYAMA_SKILL_HOME/skills/gate-agent/SKILL.md`）
 注册表：业务仓 `gates/registry.yml`
 
 ### 8.1 职责

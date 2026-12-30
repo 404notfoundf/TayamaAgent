@@ -1,6 +1,6 @@
 # 安装与发布
 
-发布包包含两个独立 Agent 二进制、共享平台的编排命令和两份 Cursor Skill：
+发布包包含两个独立 Agent 二进制、共享平台的编排命令和两份 Agent Skill：
 
 ```text
 tayama-diagnose
@@ -21,9 +21,9 @@ Windows 包使用 `.exe` 和 `install.ps1`，Linux 包使用 `install.sh`。
 .\install.ps1
 ```
 
-默认把二进制安装到 `%LOCALAPPDATA%\TayamaAgent\bin\runtime`，在安装目录生成 `tayama-diagnose.cmd`、`tayama-gate.cmd` 和 `tayama-workflow.cmd` 启动器，把 Skill 安装到 `%USERPROFILE%\.cursor\skills`。
+默认把二进制安装到 `%LOCALAPPDATA%\TayamaAgent\bin\runtime`，在安装目录生成 `tayama-diagnose.cmd`、`tayama-gate.cmd` 和 `tayama-workflow.cmd` 启动器，把 Skill 安装到 `%LOCALAPPDATA%\TayamaAgent\skills`。设置 `TAYAMA_SKILL_HOME` 或第二个安装参数可覆盖 Skill 目录。
 
-同时安装 `tayama-cursor-runner.ps1`，供真实 Agent 回测调用当前 Cursor CLI。
+同时安装 `tayama-codex-runner.ps1` 和 `tayama-cursor-runner.ps1`。这两个脚本都是可选的外部模型适配器；不运行真实模型时，安装和使用 TayamaAgent 不要求预先安装 Codex 或 Cursor CLI。
 
 ## Linux
 
@@ -33,15 +33,21 @@ Windows 包使用 `.exe` 和 `install.ps1`，Linux 包使用 `install.sh`。
 ./install.sh
 ```
 
-默认把二进制安装到 `~/.local/bin/runtime`，在 `~/.local/bin` 生成 `tayama-diagnose`、`tayama-gate` 和 `tayama-workflow` 启动器，把 Skill 安装到 `~/.cursor/skills`。覆盖默认位置时传入两个目录：
+默认把二进制安装到 `~/.local/bin/runtime`，在 `~/.local/bin` 生成 `tayama-diagnose`、`tayama-gate` 和 `tayama-workflow` 启动器，把 Skill 安装到 `${XDG_DATA_HOME:-~/.local/share}/tayama/skills`。覆盖默认位置时传入两个目录：
 
 ```sh
-./install.sh ~/bin ~/.cursor/skills
+./install.sh ~/bin /data/tayama/skills
 ```
 
-安装内容同时包含 `tayama-cursor-runner`，供真实 Agent 回测调用当前 Cursor CLI。
+安装内容同时包含 `tayama-codex-runner` 和 `tayama-cursor-runner`，按实际模型宿主选择其一即可，也可以接入自定义 Runner。平台核心只依赖 `tayama-runner/v1`，不依赖任一厂商 CLI。
 
 安装脚本不会修改 `PATH`。如果终端提示找不到命令，把实际安装目录加入 `PATH`。
+
+## 可选模型 Runner
+
+`tayama-codex-runner` 和 `tayama-codex-runner.ps1` 只在调用时读取显式传入的 `TAYAMA_RUNNER_API_KEY`，为本次运行创建临时 `CODEX_HOME`，通过 `codex login --with-api-key` 建立登录态后立即从进程环境删除该凭据，并在退出时删除临时目录。它们不会隐式读取宿主 `~/.codex` 中的认证信息。调用前还需用 `TAYAMA_AGENT_MODEL`（独立 Advisor 为 `TAYAMA_ADVISOR_MODEL`）固定模型；Codex CLI 从 `PATH` 查找，也可用 `CODEX_AGENT_BIN` 或 `TAYAMA_RUNNER_BIN` 指定路径。
+
+自定义 Runner 通过 `TAYAMA_RUNNER_API_KEY` 以及调用者显式提供的 `TAYAMA_RUNNER_*` 变量接收凭据和配置，不会继承其他宿主凭据。若自定义包装脚本需要启动 CLI，可用 `TAYAMA_RUNNER_BIN` 或 `CODEX_AGENT_BIN` 指定可执行文件路径；隔离执行器会把该路径所在目录作为只读根挂载，并由选中的 Runner 在本次进程中调用。Runner 本身不要求 Codex 或 Cursor 中的任何一个。
 
 诊断和门禁的稳定启动器会优先运行已经发布的 Agent 版本。`publish` 与 `rollback` 会更新 `active_launcher` 指向的版本，缺少发布记录时回退到安装包自带的二进制。`tayama-workflow` 属于共享 `platform`，直接运行安装包内的版本。
 
@@ -80,7 +86,9 @@ tayama-workflow knowledge health --repo-root . --output runs/knowledge/health.js
 tayama-workflow knowledge apply --repo-root . --proposal runs/knowledge/init.json
 ```
 
-`init`、`sync` 和 `distill` 只生成候选。每次知识操作都会在 `runs/<run_id>/` 写入标准输入、结果、证据、结果卡、Trace 和完整性清单，标准候选位于该运行的 `evidence/proposal.json`。检查 `proposed_patch`、证据和冲突后，用户再执行 `apply`。知识运行可按统一规则预演和清理：
+`init`、`sync` 和 `distill` 只生成候选。`distill` 未传 `--proposal` 时，会通过安装包内或显式 `--runner` 指定的受信 Runner 隔离生成候选；可用重复的 `--runner-arg`、`--skill-file`、`--trusted-skill` 和 `--timeout-seconds` 配置本次执行。设置 `TAYAMA_AGENT_MODEL` 可固定 Runner 使用的模型。运行输入只记录 Runner 文件名、参数数量与摘要、Skill 路径与哈希以及请求模型，不记录原始参数值；结果中的 `generation` 记录从 `tayama-runner/v1` 或兼容 Cursor `stream-json` 提取的真实模型、Token、工具、耗时和成本已知状态。生成期间会话变化、Runner 失败或候选与证据/模型状态不一致时不会形成可应用写回。
+
+每次知识操作都会在 `runs/<run_id>/` 写入标准输入、结果、证据、结果卡、Trace 和完整性清单，标准候选位于该运行的 `evidence/proposal.json`。检查 `proposed_patch`、证据和冲突后，用户再执行 `apply`。知识运行可按统一规则预演和清理：
 
 ```sh
 tayama-workflow knowledge prune --repo-root . --keep 20
@@ -125,11 +133,11 @@ knowledge_policy: block
 }
 ```
 
-只有显式传入 `--consent` 才会读取并归档：
+只有显式传入 `--consent` 才会读取并归档。`--format auto` 可接受上面的原生 JSON，也可直接导入 Cursor CLI 的 `stream-json`；需要禁止格式回退时使用 `--format session` 或 `--format cursor`：
 
 ```sh
 tayama-workflow insights archive --repo-root . \
-  --session session.json --consent
+  --session session.json --format auto --consent
 
 tayama-workflow insights report --repo-root . \
   [--history-dir <回测历史目录>] \
@@ -138,7 +146,7 @@ tayama-workflow insights report --repo-root . \
   [--case gate:<Case>]
 ```
 
-可用信号只有 `supplement_knowledge`、`redo_requested` 和 `result_confirmed`，并且只能指向 `user` 消息。程序不会通过关键词猜测信号。输入使用严格 JSON，会话文件上限为 8 MiB，每条消息和信号都有限量；消息带 `run_id` 时，归档会校验来源运行存在且完整性通过。归档证据先脱敏再写入一次 `knowledge` 运行的 `evidence/session.json`。
+可用信号只有 `supplement_knowledge`、`redo_requested` 和 `result_confirmed`，并且只能指向 `user` 消息。程序不会通过关键词猜测信号。原生会话使用严格 JSON；Cursor 流必须包含真实模型、Token usage、耗时、session 标识和成功的 result 事件，缺少或分项不一致时拒绝导入。只提取用户/助手文本，不保存工具参数和 diff，会话文件上限为 8 MiB，每条消息和信号都有限量；消息带 `run_id` 时，归档会校验来源运行存在且完整性通过。归档证据先脱敏再写入一次 `knowledge` 运行的 `evidence/session.json`，真实模型、Token、工具调用、轮次与耗时会进入 `session_metrics` 和洞察报告汇总。
 
 洞察报告只汇总有同意记录的归档，以及通过 `--case` 指定的现有不可变回测历史。`--max-archives` 默认检查 200 个，最大 1000 个，按最新知识运行优先；报告会标出是否截断、覆盖量、唯一会话、有信号会话和多版本会话，并给出 `data_sufficiency`。每次报告创建新的 `knowledge` 运行并保存 `evidence/report.json`，每条发现都回指归档运行中的消息和可选来源运行。报告不会修改知识库、规则、提示词或期望答案。归档和报告沿用知识运行保留策略，默认只预演：
 

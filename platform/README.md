@@ -8,7 +8,7 @@ platform/
   runtime/     Run、证据、Trace、回放、Git、命令、进程和脱敏
   evaluation/  共享回测编排、Case、真实适配器、五档评分、历史、趋势和报告比较
   insights/    显式同意的会话归档与只读对话洞察报告
-  harness/     Harness Skill 校验、版本、产物证据与按需 Advisor 调用元数据
+  harness/     可信 Harness Skill、平台执行账本、产物证据与 Advisor 记录
   knowledge/   知识基线、代码同步、对话回写、候选 patch 与健康检查
   observability/
                可选 OTLP Trace 导出、Langfuse 属性映射和只读导出状态
@@ -37,6 +37,10 @@ tayama-workflow -> platform
 
 `evaluation.RunBacktestSuite` 统一决定真实、离线与 fixture 模式，处理默认重复次数、预算中止、Runner 和 Skill 哈希、报告初始化以及基线比较。诊断与门禁模块只提供各自的 Case 配置解析、执行器回调、提示词快照和结论校验。修改回测运行策略时只调整共享平台，Case 领域语义仍留在对应 Agent。
 
+正式审查、正式诊断和 real 回测中的必需 Harness Skill 由平台逐个启动独立隔离 Runner，执行版本、产物、响应摘要、模型、耗时和成本写入 `evidence/harness/platform.json`。触发的 Advisor 同样由平台启动独立 Runner，并写入 `evidence/advisor/result.json`。正式提交只接受与这两类平台账本逐字段一致的调用；主模型自报的 Harness 调用会保存到 `model_harness_calls`，并使结果保持 `PARTIAL`。`RecordRecorded` 仅用于显式 offline/fixture 兼容路径和经过外部认证的 release `harness-quality` 提交。
+
+可信 Harness Skill 从 `TAYAMA_SKILL_HOME`、隔离运行提供的受信 Skill 根目录以及兼容的用户级 Cursor、Agents、Codex Skill 目录读取普通文件，不搜索业务仓内的 `.cursor/skills` 或 `.agents/skills`。每个 Skill 独立启动 Runner，并使用仓库外的临时证据目录收集响应、日志和遥测，业务仓中的规则或 diff 不能替换平台选定的 Skill。
+
 Advisor 比较会核对双方是否均为真实且可评分回测，以及数据集、版本和实验配置是否一致。只有基线没有未完成触发、候选在该 Case 的每一次运行中都成功执行 Advisor，且逐次运行序号、评分覆盖和实际 Agent 与评分模型身份都能对齐时，报告才给出可归因的五档分、成功率、误报漏报、证据使用、复核需求、耗时和成本变化。`attempted_runs` 与 `attempt_rate` 只统计实际调用；没有调用明细、样本集合不同或旧报告缺少字段时保持不可比较，不把缺失数据当成未触发或零差异。
 
 每次回测由一个不可变历史文件保存，并生成同名 `.sha256` 封存标记。历史查询遇到损坏或封存不一致的文件会在 `issues` 中列出并跳过，仍读取其他有效文件和旧版无封存报告。`publish` 只接受当前 Agent 的 `DefaultHistoryRoot` 目录内、可通过封存校验的候选和基线；可用 `TAYAMA_HISTORY_DIR` 统一两者目录，发布时不能只复制一个手写 JSON。
@@ -45,7 +49,7 @@ Advisor 比较会核对双方是否均为真实且可评分回测，以及数据
 
 ## 程序编排
 
-`tayama-workflow` 按固定状态机路由编码、诊断、patch 确认、准入、修复、复跑、准出和人工签字。它只校验阶段、`run_id`、结果摘要和输出路径，不执行模型或业务代码。
+`tayama-workflow` 按固定状态机路由编码、诊断、patch 确认、准入、修复、复跑、准出和人工签字。工作流子命令只校验阶段、`run_id`、结果摘要和输出路径，不执行业务代码；知识候选生成和会话洞察使用下文列出的显式模型与只读入口。
 
 ```sh
 tayama-workflow start --task "修复订单金额" --reference "issue-42"
@@ -70,11 +74,13 @@ tayama-workflow ci --repo-root . --task "修复订单金额" --reference "issue-
 
 该命令只约定输入、工作流关联、交接文件和退出码，不绑定具体托管平台。Windows 默认使用当前已发布且通过完整性校验的 gate 活动二进制；没有发布版本时使用 `tayama-workflow.exe` 同目录的 `tayama-gate.exe`。显式传入 `.cmd` 或 `.bat` 会被拒绝，避免通过 shell 拼接执行启动器。
 
-GitHub 适配层位于仓库 `.github/actions/tayama-ci`，支持校验和安装版本包、准入交接、最终 Agent 审查以及受保护准出。调用模板在 `templates/github-actions/`，契约见 [GitHub Actions 接入](../docs/github-actions.md)。最终审查通过受保护的 `workflow_run` 执行，并把固定提交状态 `tayama/gate` 回写到 PR head；业务发布由独立的手动审批工作流在 Gate `release` 通过后创建 GitHub Release。
+GitHub 适配层位于仓库 `.github/actions/tayama-ci`，支持校验和安装版本包、准入交接、最终 Agent 审查、隔离质量报告以及受保护准出。调用模板在 `templates/github-actions/`，契约见 [GitHub Actions 接入](../docs/github-actions.md)。准入结果记录原始 Actions admission run ID，最终审查、质量绑定和发布摘要逐级核对同一值。模板按完整目录暂存并校验可信 Harness Skill，可以通过 `advisor-model` / `TAYAMA_ADVISOR_MODEL` 为独立 Advisor 固定可选模型。最终审查通过受保护的 `workflow_run` 执行，并把固定提交状态 `tayama/gate` 回写到 PR head；质量报告从目标提交状态反查精确 review run，通过隔离 Adapter 生成绑定提交、准入证据、真实遥测与摘要的 Release Draft。业务发布由独立的手动审批工作流在核对平台证据并让 Gate `release` 通过后创建 GitHub Release。
 
 ## 知识库迁移
 
 `tayama-workflow knowledge` 提供 `init`、`sync`、`distill`、`apply`、`health` 和 `prune`。它维护业务仓的 `AGENTS.md` 与 `knowledge/`，始终先生成带当前文件哈希的候选和 diff，人明确执行 `apply` 后才写入。每次知识操作都使用统一 `runs/<run_id>/` 生命周期，保存输入、候选或结果证据、结果卡、Trace 和完整性清单。应用运行会引用并保护候选来源运行。代码同步按 `knowledge/map.yml` 定位受影响文档，对话回写校验结论证据、重复和冲突，健康检查覆盖缺失入口、失效链接、重复标题、草案和疑似凭据。完整命令与候选格式见 [knowledge/README.md](knowledge/README.md)。
+
+`knowledge distill` 在没有 `--proposal` 时通过受信隔离 Runner 生成候选。生成器只看到去掉控制目录的业务仓副本、脱敏会话和受信 Skill；Runner 身份、参数摘要、Skill 哈希、真实模型、Token、工具调用、耗时与成本已知状态写入候选的 `generation` 和运行证据。模型只返回 `knowledge/` 下的 Markdown 内容，文件哈希、统一 diff 和证据校验由平台重做；模型状态与 patch 冲突、会话在生成期间变化或不存在受信 Runner 时不会形成可应用写回。
 
 `apply` 会核对 `proposed_patch` 与 `changes`。候选中带 `run_id` 时，还会校验来源运行完整性并比较规范化候选摘要，手工改动后的复制件会被拒绝；不带 `run_id` 的候选按独立候选校验，不产生来源引用。
 
@@ -82,9 +88,9 @@ GitHub 适配层位于仓库 `.github/actions/tayama-ci`，支持校验和安装
 
 ## 会话归档与对话洞察
 
-会话归档默认关闭，命令不会扫描或自动采集 Cursor 会话。只有用户提供结构化会话文件和显式 `--consent` 后才写入 `knowledge` 类型运行的 `evidence/session.json`，证据按现有规则脱敏。补充知识、要求重做和确认有效三类信号必须由用户在输入中人工标注，并且只能指向用户消息；程序不会根据关键词猜测意图。消息引用 `run_id` 时还会校验来源运行存在且完整性通过，归档结果会保护这些来源运行。
+会话归档默认关闭，命令不会扫描或自动采集 Cursor 会话。只有用户提供显式会话文件和 `--consent` 后才写入 `knowledge` 类型运行的 `evidence/session.json`，证据按现有规则脱敏。`--format auto` 可识别原生会话 JSON 和 Cursor `stream-json`；也可以显式指定 `session` 或 `cursor` 禁止格式回退。Cursor 导入只保留 `user`/`assistant` 文本，不保存工具参数和 diff；缺少真实模型、Token usage、耗时、session 标识或 Token 分项不一致时直接拒绝导入。导入会话不会根据关键词生成信号，补充知识、要求重做和确认有效三类信号仍必须由用户人工标注并指向用户消息。消息引用 `run_id` 时还会校验来源运行存在且完整性通过，归档结果会保护这些来源运行。
 
-洞察报告只读已同意归档的会话和现有不可变回测历史，并生成新的 `knowledge` 运行及 `evidence/report.json`。它不会修改知识库、规则、提示词或期望答案。报告和归档统一由 `tayama-workflow knowledge prune` 预演或清理，引用关系会阻止误删。
+洞察报告只读已同意归档的会话和现有不可变回测历史，并生成新的 `knowledge` 运行及 `evidence/report.json`。归档和报告会统计真实模型分布、Token 分项、工具调用、轮次和耗时；旧归档没有遥测时单列为 `sessions_without_metrics`。它不会修改知识库、规则、提示词或期望答案。报告和归档统一由 `tayama-workflow knowledge prune` 预演或清理，引用关系会阻止误删。
 
 `insights report --max-archives` 控制实际检查的知识运行数，默认 200，硬上限 1000；读取按知识运行编号从新到旧进行，非归档知识运行同样计入扫描量。报告写明扫描截断、覆盖量、唯一会话、存在信号的会话和多版本会话，并给出 `data_sufficiency`。`usable` 只表示当前样本可用于人工观察，不表示统计充分。归档和报告从校验引用到创建、完成新运行都持有统一运行引用锁，避免来源运行在引用写入前被清理。
 
@@ -95,6 +101,10 @@ GitHub 适配层位于仓库 `.github/actions/tayama-ci`，支持校验和安装
 扫描通过仓库根文件系统进行，拒绝根目录外的路径，跳过符号链接、二进制、特殊文件和常见缓存、依赖及构建目录。目录按批读取并按剩余遍历配额收缩，条目、文件数、单文件大小、总扫描量、查询词、结果数和单摘录均设有上限；查询词和摘录先脱敏再截断，未闭合或未包含边界的私钥区段也会整段遮盖。硬链接或大小写别名只按同一文件身份读取一次，摘录结果分别记录源文件是否截断以及 `excerpt_truncated`。摘录及清单写为本次运行证据并纳入完整性校验，失败只增加 warning 和 Trace，不改变诊断事实或门禁判定。
 
 ## 命令隔离
+
+真实模型适配器也使用平台隔离边界。`evaluation.RunAgentAdapter` 会把业务仓复制到每次运行独立的缓存沙箱，跳过 `.git`、`.cursor`、`.agents` 和 `.codex`，只暂存显式受信 Skill 与证据，并重定向 HOME、缓存和临时目录。Windows 使用 AppContainer 与 Job Object，Linux 使用 `bwrap`；模型执行需要网络，但可写范围仍限制在该次隔离目录。平台的正式可信协议是 `tayama-runner/v1`，Cursor CLI 的 `stream-json` 作为兼容方言保留。Runner 模型由 `TAYAMA_AGENT_MODEL` 固定；可信遥测覆盖模型自报的模型、Token 与成本，工具参数和 diff 不进入遥测文件。美元成本无法验证时明确标为未知。发布包提供 Codex、Cursor 和自定义可执行命令三种可选入口，Codex 与 Cursor 均不是平台前置条件。
+
+随包 Codex Runner 要求显式设置 `TAYAMA_RUNNER_API_KEY`，在临时 `CODEX_HOME` 执行登录后删除宿主凭据环境变量，不隐式读取 `~/.codex`。自定义 Runner 只通过 `TAYAMA_RUNNER_API_KEY` 和显式 `TAYAMA_RUNNER_*` 接收配置；需要运行 CLI 时，用 `TAYAMA_RUNNER_BIN` 或 `CODEX_AGENT_BIN` 指定可执行文件路径，隔离执行器会将该文件所在目录作为只读根加入挂载边界。
 
 门禁的准备命令和检查命令统一使用 `runtime.RunCommandIsolated`，业务仓只提供隔离副本。Windows 使用每次运行独立的无网络 AppContainer 和 Job Object，内存上限 2 GiB、进程上限 64；Linux 使用 `bwrap --unshare-all`，从空根目录只绑定必需系统目录、工具目录和可写隔离副本。命令输出只保留末尾 4 MiB，超时后终止整个进程组或进程作业。
 
