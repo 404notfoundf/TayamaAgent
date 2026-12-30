@@ -13,10 +13,16 @@ import (
 
 const toolCapabilityName = "TayamaAgent.Gate.Tools.v1"
 
+var internetCapabilitySIDs = []string{
+	"S-1-15-3-1", // internetClient
+	"S-1-15-3-2", // internetClientServer
+}
+
 var (
 	kernelbaseDLL            = windows.NewLazySystemDLL("kernelbase.dll")
 	procDeriveCapabilitySIDs = kernelbaseDLL.NewProc("DeriveCapabilitySidsFromName")
 	toolCapability           capabilityCache
+	networkCapabilities      capabilityListCache
 )
 
 type capabilityCache struct {
@@ -27,11 +33,32 @@ type capabilityCache struct {
 	err     error
 }
 
+type capabilityListCache struct {
+	once sync.Once
+	sids []*windows.SID
+	err  error
+}
+
 func gateToolCapability() (*windows.SID, string, error) {
 	toolCapability.once.Do(func() {
 		toolCapability.sid, toolCapability.sidText, toolCapability.storage, toolCapability.err = deriveToolCapability()
 	})
 	return toolCapability.sid, toolCapability.sidText, toolCapability.err
+}
+
+func appContainerNetworkCapabilities() ([]*windows.SID, error) {
+	networkCapabilities.once.Do(func() {
+		for _, value := range internetCapabilitySIDs {
+			sid, err := windows.StringToSid(value)
+			if err != nil {
+				networkCapabilities.err = fmt.Errorf("无法生成网络 capability %s：%w", value, err)
+				networkCapabilities.sids = nil
+				return
+			}
+			networkCapabilities.sids = append(networkCapabilities.sids, sid)
+		}
+	})
+	return networkCapabilities.sids, networkCapabilities.err
 }
 
 func deriveToolCapability() (*windows.SID, string, []byte, error) {

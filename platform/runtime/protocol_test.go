@@ -704,6 +704,25 @@ func TestTailBufferKeepsOnlyTheBoundedTail(t *testing.T) {
 	}
 }
 
+func TestPrefixBufferKeepsPrefixAndReportsTruncation(t *testing.T) {
+	buffer := NewPrefixBuffer(8)
+	for _, part := range []string{"head-", "1234", "5678", "tail"} {
+		if _, err := buffer.Write([]byte(part)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := string(buffer.Bytes()); got != "head-123" || !buffer.Truncated() {
+		t.Fatalf("前缀缓冲区未保留精确前缀或未报告截断：%q", got)
+	}
+	exact := NewPrefixBuffer(4)
+	if _, err := exact.Write([]byte("same")); err != nil {
+		t.Fatal(err)
+	}
+	if exact.Truncated() || string(exact.Bytes()) != "same" {
+		t.Fatalf("达到上限不应误报截断：%q", exact.Bytes())
+	}
+}
+
 func TestPruneRuns(t *testing.T) {
 	repo := t.TempDir()
 	names := []string{}

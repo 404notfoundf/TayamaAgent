@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 	"unsafe"
 
@@ -44,18 +43,20 @@ type windowsSecurityCapabilities struct {
 }
 
 type appContainerRun struct {
-	profile     string
-	sid         *windows.SID
-	sidString   string
-	toolSID     *windows.SID
-	workspace   string
-	tempRoot    string
-	tempLease   *CacheDirectoryLease
-	pathPrefix  []string
-	aclPaths    []string
-	job         windows.Handle
-	processInfo windows.ProcessInformation
-	stdout      *os.File
+	profile            string
+	sid                *windows.SID
+	sidString          string
+	capabilitySIDs     []*windows.SID
+	workspace          string
+	tempRoot           string
+	tempLease          *CacheDirectoryLease
+	pathPrefix         []string
+	aclPaths           []string
+	job                windows.Handle
+	processInfo        windows.ProcessInformation
+	stdout             *os.File
+	stderr             *os.File
+	captureStdoutLimit int
 }
 
 func runIsolatedCommand(command, cwd string, timeout float64) CommandResult {
@@ -95,7 +96,7 @@ func runIsolatedCommand(command, cwd string, timeout float64) CommandResult {
 			pathPrefix = append(pathPrefix, filepath.Dir(program.executable))
 		}
 	}
-	run, err := newAppContainerRun(workspace, toolSID, pathPrefix)
+	run, err := newAppContainerRun(workspace, toolSID, false, pathPrefix)
 	if err != nil {
 		return isolationUnavailable(err)
 	}
@@ -110,15 +111,178 @@ func runIsolatedCommand(command, cwd string, timeout float64) CommandResult {
 		return isolationUnavailable(fmt.Errorf("找不到命令解释器：%w", err))
 	}
 	process, err := run.start(resolvedShell, command, workspace)
+	return run.execute(command, timeout, process, err)
+}
+
+func runIsolatedCommandOptions(options IsolatedCommandOptions) CommandResult {
+	workspace := options.Workspace
+	command := options.Command
+	program, err := isolatedProgramForCommand(command, workspace)
 	if err != nil {
-		return CommandResult{NotStarted: "隔离进程启动失败：" + err.Error(), Output: err.Error() + "\n"}
+		return isolationUnavailable(err)
+	}
+	var toolSID *windows.SID
+	var toolSIDText string
+	if program.root != "" || len(options.ReadRoots) > 0 {
+		toolSID, toolSIDText, err = gateToolCapability()
+		if err != nil {
+			return isolationUnavailable(err)
+		}
+	}
+	for _, root := range options.ReadRoots {
+		if err := ensureToolCapabilityAccess(root, toolSIDText); err != nil {
+			return isolationUnavailable(fmt.Errorf("无法授予只读目录 %s 的隔离访问权限：%w", root, err))
+		}
+		if !toolCapabilityAccessGranted(root, toolSIDText) {
+			return isolationUnavailable(fmt.Errorf("只读目录 capability 未生效：%s", root))
+		}
+	}
+	pathPrefix := []string{}
+	if program.root != "" && !windowsReadRootsCover(program.executable, options.ReadRoots) {
+		accessErr := ensureToolCapabilityAccess(program.root, toolSIDText)
+		if accessErr != nil || !toolCapabilityAccessGranted(program.executable, toolSIDText) {
+			var cacheLease *contracts.FileLock
+			program, cacheLease, err = mirrorToolProgram(program)
+			if err != nil {
+				return isolationUnavailable(fmt.Errorf("无法准备隔离命令副本：%w", err))
+			}
+			if cacheLease != nil {
+				defer cacheLease.Release()
+			}
+			if err := ensureToolCapabilityAccess(program.root, toolSIDText); err != nil {
+				return isolationUnavailable(err)
+			}
+			if !toolCapabilityAccessGranted(program.executable, toolSIDText) {
+				return isolationUnavailable(fmt.Errorf("命令 capability 未覆盖执行文件：%s", program.executable))
+			}
+			command = rewriteCommandExecutable(command, program.executable)
+			pathPrefix = append(pathPrefix, filepath.Dir(program.executable))
+		}
+	}
+	run, err := newAppContainerRun(workspace, toolSID, false, pathPrefix)
+	if err != nil {
+		return isolationUnavailable(err)
+	}
+	defer run.close()
+
+	shell := os.Getenv("ComSpec")
+	if shell == "" {
+		shell = "cmd.exe"
+	}
+	resolvedShell, err := exec.LookPath(shell)
+	if err != nil {
+		return isolationUnavailable(fmt.Errorf("找不到命令解释器：%w", err))
+	}
+	process, err := run.startWithEnvironment(
+		resolvedShell,
+		command,
+		workspace,
+		isolatedProcessEnvironment(options.Env, run.tempRoot),
+	)
+	return run.execute(options.Command, options.TimeoutSeconds, process, err)
+}
+
+func runIsolatedProcess(options IsolatedProcessOptions) CommandResult {
+	program, err := windowsResolveProgram(options.Program, options.Cwd, options.Dir)
+	if err != nil {
+		return isolationUnavailable(err)
+	}
+	readRoots, err := windowsReadRootsForProcess(options.ReadRoots)
+	if err != nil {
+		return isolationUnavailable(err)
+	}
+	var toolSID *windows.SID
+	var toolSIDText string
+	if program.root != "" || len(readRoots) > 0 {
+		toolSID, toolSIDText, err = gateToolCapability()
+		if err != nil {
+			return isolationUnavailable(err)
+		}
+	}
+	for _, root := range readRoots {
+		if err := ensureToolCapabilityAccess(root, toolSIDText); err != nil {
+			return isolationUnavailable(fmt.Errorf("无法授予只读目录 %s 的隔离访问权限：%w", root, err))
+		}
+		if !toolCapabilityAccessGranted(root, toolSIDText) {
+			return isolationUnavailable(fmt.Errorf("只读目录 capability 未生效：%s", root))
+		}
+	}
+	pathPrefix := []string{filepath.Dir(program.executable)}
+	if program.root != "" && !windowsReadRootsCover(program.executable, readRoots) {
+		accessErr := ensureToolCapabilityAccess(program.root, toolSIDText)
+		if accessErr != nil || !toolCapabilityAccessGranted(program.executable, toolSIDText) {
+			var cacheLease *contracts.FileLock
+			program, cacheLease, err = mirrorToolProgram(program)
+			if err != nil {
+				return isolationUnavailable(fmt.Errorf("无法准备隔离进程副本：%w", err))
+			}
+			if cacheLease != nil {
+				defer cacheLease.Release()
+			}
+			if err := ensureToolCapabilityAccess(program.root, toolSIDText); err != nil {
+				return isolationUnavailable(err)
+			}
+			if !toolCapabilityAccessGranted(program.executable, toolSIDText) {
+				return isolationUnavailable(fmt.Errorf("进程 capability 未覆盖执行文件：%s", program.executable))
+			}
+			pathPrefix = []string{filepath.Dir(program.executable)}
+		}
+	}
+	run, err := newAppContainerRun(options.Dir, toolSID, options.Network, pathPrefix)
+	if err != nil {
+		return isolationUnavailable(err)
+	}
+	defer run.close()
+	run.captureStdoutLimit = options.CaptureStdoutLimitBytes
+	process, err := run.startProgram(
+		program.executable,
+		options.Args,
+		options.Cwd,
+		isolatedProcessEnvironment(options.Env, run.tempRoot),
+	)
+	return run.execute(options.Program, options.TimeoutSeconds, process, err)
+}
+
+func (run *appContainerRun) execute(
+	command string,
+	timeout float64,
+	process windows.Handle,
+	startErr error,
+) CommandResult {
+	if startErr != nil {
+		message := "隔离进程启动失败：" + startErr.Error()
+		return CommandResult{NotStarted: message, Output: message + "\n"}
 	}
 	output := NewTailBuffer(maxCommandOutputBytes)
-	readerDone := make(chan error, 1)
-	go func() {
-		_, copyErr := io.Copy(output, run.stdout)
-		readerDone <- copyErr
-	}()
+	var stdout *PrefixBuffer
+	readerCount := 1
+	if run.captureStdoutLimit > 0 {
+		stdout = NewPrefixBuffer(run.captureStdoutLimit)
+		readerCount = 2
+	}
+	readerDone := make(chan error, readerCount)
+	if stdout != nil {
+		go func() {
+			_, copyErr := io.Copy(stdout, run.stdout)
+			readerDone <- copyErr
+		}()
+		go func() {
+			_, copyErr := io.Copy(output, run.stderr)
+			readerDone <- copyErr
+		}()
+	} else {
+		go func() {
+			_, copyErr := io.Copy(output, run.stdout)
+			readerDone <- copyErr
+		}()
+	}
+	attachStdout := func(result CommandResult) CommandResult {
+		if stdout != nil {
+			result.Stdout = stdout.Bytes()
+			result.StdoutTruncated = stdout.Truncated()
+		}
+		return result
+	}
 
 	waitDone := make(chan error, 1)
 	go func() {
@@ -137,25 +301,33 @@ func runIsolatedCommand(command, cwd string, timeout float64) CommandResult {
 	}
 	run.terminateDescendants()
 	_ = run.stdout.Close()
-	select {
-	case <-readerDone:
-	case <-time.After(5 * time.Second):
+	if run.stderr != nil {
+		_ = run.stderr.Close()
+	}
+	for remaining := readerCount; remaining > 0; remaining-- {
+		select {
+		case <-readerDone:
+		case <-time.After(5 * time.Second):
+			remaining = 0
+		}
 	}
 	text := output.String()
 	if timedOut {
 		if !terminated {
-			text += "[进程终止未在宽限期内完成，可能仍在后台运行]\\n"
+			text += "[进程终止未在宽限期内完成，可能仍在后台运行]\n"
 		}
-		return commandTimeout(command, timeout, text)
+		return attachStdout(commandTimeout(command, timeout, text))
 	}
 	if waitErr != nil {
-		return CommandResult{NotStarted: waitErr.Error(), Output: text}
+		return attachStdout(CommandResult{NotStarted: waitErr.Error(), Output: text})
 	}
 	var exitCode uint32
 	if err := windows.GetExitCodeProcess(process, &exitCode); err != nil {
-		return CommandResult{NotStarted: "读取隔离命令退出码失败：" + err.Error(), Output: text}
+		return attachStdout(CommandResult{
+			NotStarted: "读取隔离命令退出码失败：" + err.Error(), Output: text,
+		})
 	}
-	return commandExitResult(command, int(exitCode), text)
+	return attachStdout(commandExitResult(command, int(exitCode), text))
 }
 
 func isolationUnavailable(err error) CommandResult {
@@ -163,7 +335,12 @@ func isolationUnavailable(err error) CommandResult {
 	return CommandResult{NotStarted: message, Output: message + "\n"}
 }
 
-func newAppContainerRun(workspace string, toolSID *windows.SID, pathPrefix []string) (*appContainerRun, error) {
+func newAppContainerRun(
+	workspace string,
+	toolSID *windows.SID,
+	network bool,
+	pathPrefix []string,
+) (*appContainerRun, error) {
 	profile, err := appContainerName()
 	if err != nil {
 		return nil, err
@@ -172,17 +349,27 @@ func newAppContainerRun(workspace string, toolSID *windows.SID, pathPrefix []str
 	if err != nil {
 		return nil, fmt.Errorf("无法创建隔离临时目录：%w", err)
 	}
-	tempRoot := tempLease.Path
-	run := &appContainerRun{
-		profile: profile, workspace: workspace, tempRoot: tempRoot, tempLease: tempLease,
-		toolSID: toolSID, pathPrefix: pathPrefix,
-	}
 	created := false
 	defer func() {
 		if !created {
 			_ = tempLease.Close()
 		}
 	}()
+	tempRoot := tempLease.Path
+	run := &appContainerRun{
+		profile: profile, workspace: workspace, tempRoot: tempRoot, tempLease: tempLease,
+		pathPrefix: pathPrefix,
+	}
+	if toolSID != nil {
+		run.capabilitySIDs = append(run.capabilitySIDs, toolSID)
+	}
+	if network {
+		networkSIDs, networkErr := appContainerNetworkCapabilities()
+		if networkErr != nil {
+			return nil, networkErr
+		}
+		run.capabilitySIDs = append(run.capabilitySIDs, networkSIDs...)
+	}
 	for _, directory := range []string{"home", "tmp", "cache", "config", "go-cache"} {
 		if err := os.MkdirAll(filepath.Join(tempRoot, directory), 0o700); err != nil {
 			return nil, err
@@ -252,13 +439,60 @@ func isolatedProgramForCommand(command, workspace string) (isolatedProgram, erro
 	if resolved, resolveErr := filepath.EvalSymlinks(executable); resolveErr == nil {
 		executable = resolved
 	}
+	return isolatedProgramForExecutable(executable, workspace)
+}
+
+func windowsResolveProgram(program, cwd, workspace string) (isolatedProgram, error) {
+	program = strings.TrimSpace(program)
+	if program == "" {
+		return isolatedProgram{}, fmt.Errorf("隔离进程缺少程序路径")
+	}
+	executable := program
+	if !filepath.IsAbs(executable) {
+		if strings.ContainsAny(executable, `/\`) {
+			executable = filepath.Join(cwd, executable)
+		} else {
+			found, err := exec.LookPath(executable)
+			if err != nil {
+				return isolatedProgram{}, fmt.Errorf("找不到隔离进程程序 %s：%w", program, err)
+			}
+			executable = found
+		}
+	}
+	absolute, err := filepath.Abs(executable)
+	if err != nil {
+		return isolatedProgram{}, fmt.Errorf("无法定位隔离进程程序：%w", err)
+	}
+	resolved, err := filepath.EvalSymlinks(absolute)
+	if err != nil {
+		return isolatedProgram{}, fmt.Errorf("无法解析隔离进程程序：%w", err)
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return isolatedProgram{}, fmt.Errorf("无法读取隔离进程程序：%w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return isolatedProgram{}, fmt.Errorf("隔离进程程序不是普通文件：%s", resolved)
+	}
+	return isolatedProgramForExecutable(resolved, workspace)
+}
+
+func isolatedProgramForExecutable(executable, workspace string) (isolatedProgram, error) {
+	executable, err := filepath.Abs(executable)
+	if err != nil {
+		return isolatedProgram{}, fmt.Errorf("工具路径无效：%w", err)
+	}
+	if resolved, resolveErr := filepath.EvalSymlinks(executable); resolveErr == nil {
+		executable = resolved
+	}
+	name := strings.TrimSuffix(filepath.Base(executable), filepath.Ext(executable))
 	root := filepath.Dir(executable)
 	within, err := pathWithin(workspace, root)
 	if err != nil {
 		return isolatedProgram{}, err
 	}
 	if within {
-		return isolatedProgram{}, nil
+		return isolatedProgram{executable: executable, name: strings.ToLower(name)}, nil
 	}
 	base := filepath.Base(root)
 	if strings.EqualFold(base, "bin") || strings.EqualFold(base, "scripts") {
@@ -269,44 +503,189 @@ func isolatedProgramForCommand(command, workspace string) (isolatedProgram, erro
 	}
 	if systemRoot := os.Getenv("SystemRoot"); systemRoot != "" {
 		if within, _ := pathWithin(systemRoot, root); within {
-			return isolatedProgram{}, nil
+			return isolatedProgram{executable: executable, name: strings.ToLower(name)}, nil
 		}
 	}
-	name := strings.TrimSuffix(filepath.Base(token), filepath.Ext(token))
+	if windowsBroadReadRoot(root) {
+		return isolatedProgram{}, fmt.Errorf("拒绝为宽目录授予进程只读权限：%s", root)
+	}
 	return isolatedProgram{
 		root: root, executable: executable, name: strings.ToLower(name),
 	}, nil
 }
 
-func pathWithin(directory, target string) (bool, error) {
-	directory, err := filepath.Abs(directory)
-	if err != nil {
-		return false, err
+func windowsReadRootsForProcess(rawRoots []string) ([]string, error) {
+	roots := []string{}
+	seen := map[string]bool{}
+	for _, raw := range rawRoots {
+		if raw == "" || strings.TrimSpace(raw) != raw ||
+			!filepath.IsAbs(raw) || filepath.Clean(raw) != raw {
+			return nil, fmt.Errorf("隔离只读目录必须是绝对清理路径：%s", raw)
+		}
+		resolved, err := resolveExistingDirectory(raw)
+		if err != nil {
+			return nil, fmt.Errorf("无法读取隔离只读目录 %s：%w", raw, err)
+		}
+		if windowsBroadReadRoot(resolved) {
+			return nil, fmt.Errorf("拒绝对整个主目录、临时目录或系统目录授予只读访问：%s", resolved)
+		}
+		key := strings.ToLower(filepath.Clean(resolved))
+		if !seen[key] {
+			seen[key] = true
+			roots = append(roots, resolved)
+		}
 	}
-	target, err = filepath.Abs(target)
-	if err != nil {
-		return false, err
+	return roots, nil
+}
+
+func windowsReadRootsCover(target string, roots []string) bool {
+	for _, root := range roots {
+		if within, err := pathWithin(root, target); err == nil && within {
+			return true
+		}
 	}
-	relative, err := filepath.Rel(directory, target)
-	if err != nil {
-		return false, nil
+	return false
+}
+
+func windowsBroadReadRoot(root string) bool {
+	clean := filepath.Clean(root)
+	if filepath.Dir(clean) == clean {
+		return true
 	}
-	return relative == "." || relative != ".." &&
-		!strings.HasPrefix(relative, ".."+string(filepath.Separator)), nil
+	candidates := []string{
+		os.Getenv("SystemRoot"),
+		os.Getenv("WINDIR"),
+		os.Getenv("USERPROFILE"),
+		os.Getenv("HOME"),
+		os.Getenv("LOCALAPPDATA"),
+		os.Getenv("APPDATA"),
+		os.Getenv("TEMP"),
+		os.Getenv("TMP"),
+		os.Getenv("ProgramData"),
+		os.Getenv("ProgramFiles"),
+		os.Getenv("ProgramFiles(x86)"),
+		os.TempDir(),
+	}
+	for _, candidate := range candidates {
+		if candidate == "" {
+			continue
+		}
+		if strings.EqualFold(clean, filepath.Clean(candidate)) {
+			return true
+		}
+	}
+	return false
+}
+
+func validateIsolatedWritableRoot(root string) error {
+	if windowsBroadReadRoot(root) {
+		return fmt.Errorf("拒绝对系统根目录、临时目录或用户根目录授予可写访问：%s", root)
+	}
+	return nil
+}
+
+func validateIsolatedReadRootPath(root string) error {
+	if windowsBroadReadRoot(root) {
+		return fmt.Errorf("拒绝对整个主目录、临时目录或系统目录授予只读访问：%s", root)
+	}
+	return nil
+}
+
+func rejectIsolatedSymlinkPath(path string) error {
+	clean := filepath.Clean(path)
+	volume := filepath.VolumeName(clean)
+	remaining := strings.TrimLeft(strings.TrimPrefix(clean, volume), `\/`)
+	current := volume + string(filepath.Separator)
+	for _, part := range strings.Split(remaining, string(filepath.Separator)) {
+		if part == "" {
+			continue
+		}
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("路径组件是符号链接：%s", current)
+		}
+		reparse, err := isReparsePoint(current)
+		if err != nil {
+			return err
+		}
+		if reparse {
+			return fmt.Errorf("路径组件是重解析点：%s", current)
+		}
+	}
+	return nil
+}
+
+// RejectSymlinkPath rejects symbolic links and reparse points in every path component.
+func RejectSymlinkPath(path string) error {
+	return rejectIsolatedSymlinkPath(path)
+}
+
+func isolatedPathKey(path string) string {
+	return strings.ToLower(filepath.Clean(path))
 }
 
 func (run *appContainerRun) start(shell, command, cwd string) (windows.Handle, error) {
+	environment := sandboxEnvironment(os.Environ(), run.tempRoot)
+	return run.startWithEnvironment(shell, command, cwd, environment)
+}
+
+func (run *appContainerRun) startWithEnvironment(
+	shell, command, cwd string,
+	environment []string,
+) (windows.Handle, error) {
+	commandLine := windows.EscapeArg(shell) + ` /D /S /C "` + command + `"`
+	return run.startCommand(shell, commandLine, cwd, environment)
+}
+
+func (run *appContainerRun) startProgram(
+	program string,
+	args []string,
+	cwd string,
+	environment []string,
+) (windows.Handle, error) {
+	command := make([]string, 0, len(args)+1)
+	command = append(command, windows.EscapeArg(program))
+	for _, argument := range args {
+		command = append(command, windows.EscapeArg(argument))
+	}
+	return run.startCommand(program, strings.Join(command, " "), cwd, environment)
+}
+
+func (run *appContainerRun) startCommand(
+	program, commandLine, cwd string,
+	environment []string,
+) (windows.Handle, error) {
 	readPipe, writePipe, err := createInheritedPipe()
 	if err != nil {
 		return 0, err
 	}
 	run.stdout = os.NewFile(uintptr(readPipe), "tayama-isolated-output")
 	defer windows.CloseHandle(writePipe)
+	var stdoutWrite = writePipe
+	var stderrRead, stderrWrite windows.Handle
+	if run.captureStdoutLimit > 0 {
+		stderrRead, stderrWrite, err = createInheritedPipe()
+		if err != nil {
+			return 0, err
+		}
+		run.stderr = os.NewFile(uintptr(stderrRead), "tayama-isolated-stderr")
+		defer windows.CloseHandle(stderrWrite)
+	}
 	started := false
 	defer func() {
-		if !started && run.stdout != nil {
-			_ = run.stdout.Close()
-			run.stdout = nil
+		if !started {
+			if run.stdout != nil {
+				_ = run.stdout.Close()
+				run.stdout = nil
+			}
+			if run.stderr != nil {
+				_ = run.stderr.Close()
+				run.stderr = nil
+			}
 		}
 	}()
 
@@ -315,10 +694,13 @@ func (run *appContainerRun) start(shell, command, cwd string) (windows.Handle, e
 		return 0, err
 	}
 	defer attributes.Delete()
-	capabilityAttributes := []windows.SIDAndAttributes{}
-	if run.toolSID != nil {
+	capabilityAttributes := make([]windows.SIDAndAttributes, 0, len(run.capabilitySIDs))
+	for _, sid := range run.capabilitySIDs {
+		if sid == nil {
+			continue
+		}
 		capabilityAttributes = append(capabilityAttributes, windows.SIDAndAttributes{
-			Sid: run.toolSID, Attributes: windows.SE_GROUP_ENABLED,
+			Sid: sid, Attributes: windows.SE_GROUP_ENABLED,
 		})
 	}
 	capabilities := windowsSecurityCapabilities{AppContainerSid: run.sid}
@@ -330,9 +712,14 @@ func (run *appContainerRun) start(shell, command, cwd string) (windows.Handle, e
 		unsafe.Pointer(&capabilities), unsafe.Sizeof(capabilities)); err != nil {
 		return 0, err
 	}
-	handles := [1]windows.Handle{writePipe}
+	handles := []windows.Handle{writePipe}
+	stderrTarget := writePipe
+	if run.stderr != nil {
+		handles = append(handles, stderrWrite)
+		stderrTarget = stderrWrite
+	}
 	if err := attributes.Update(procThreadAttributeHandleList,
-		unsafe.Pointer(&handles[0]), unsafe.Sizeof(handles[0])); err != nil {
+		unsafe.Pointer(&handles[0]), uintptr(len(handles))*unsafe.Sizeof(handles[0])); err != nil {
 		return 0, err
 	}
 	jobs := [1]windows.Handle{run.job}
@@ -344,27 +731,26 @@ func (run *appContainerRun) start(shell, command, cwd string) (windows.Handle, e
 		StartupInfo: windows.StartupInfo{
 			Cb:        uint32(unsafe.Sizeof(windows.StartupInfoEx{})),
 			Flags:     windows.STARTF_USESTDHANDLES,
-			StdOutput: writePipe,
-			StdErr:    writePipe,
+			StdOutput: stdoutWrite,
+			StdErr:    stderrTarget,
 		},
 		ProcThreadAttributeList: attributes.List(),
 	}
-	safeEnvironment := sandboxEnvironment(os.Environ(), run.tempRoot)
-	safeEnvironment = prependSandboxPath(safeEnvironment, run.pathPrefix)
-	environment := windowsEnvironmentBlock(safeEnvironment)
-	application, _ := windows.UTF16PtrFromString(shell)
-	commandLine, _ := windows.UTF16PtrFromString(syscall.EscapeArg(shell) + ` /D /S /C "` + command + `"`)
+	safeEnvironment := prependSandboxPath(environment, run.pathPrefix)
+	environmentBlock := windowsEnvironmentBlock(safeEnvironment)
+	application, _ := windows.UTF16PtrFromString(program)
+	commandLineUTF16, _ := windows.UTF16PtrFromString(commandLine)
 	currentDirectory, _ := windows.UTF16PtrFromString(cwd)
 	flags := uint32(windows.CREATE_SUSPENDED | windows.CREATE_UNICODE_ENVIRONMENT |
 		windows.EXTENDED_STARTUPINFO_PRESENT | windows.CREATE_NO_WINDOW)
 	err = windows.CreateProcess(
 		application,
-		commandLine,
+		commandLineUTF16,
 		nil,
 		nil,
 		true,
 		flags,
-		&environment[0],
+		&environmentBlock[0],
 		currentDirectory,
 		&startup.StartupInfo,
 		&run.processInfo,
@@ -445,8 +831,7 @@ func configureJob(job windows.Handle) error {
 
 func createInheritedPipe() (windows.Handle, windows.Handle, error) {
 	attributes := windows.SecurityAttributes{
-		Length:        uint32(unsafe.Sizeof(windows.SecurityAttributes{})),
-		InheritHandle: 1,
+		Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})),
 	}
 	var read, write windows.Handle
 	if err := windows.CreatePipe(&read, &write, &attributes, 0); err != nil {

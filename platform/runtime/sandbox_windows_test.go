@@ -3,6 +3,9 @@
 package runtime
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -101,6 +104,207 @@ func TestGateToolCapabilityIsStableAndGrantable(t *testing.T) {
 	}
 	if err := ensureToolCapabilityAccess(root, firstName); err != nil {
 		t.Fatalf("reusing the capability grant failed: %v", err)
+	}
+}
+
+func TestAppContainerNetworkCapabilitiesUseInternetSIDs(t *testing.T) {
+	sids, err := appContainerNetworkCapabilities()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sids) != len(internetCapabilitySIDs) {
+		t.Fatalf("网络 capability 数量不正确：%v", sids)
+	}
+	for index, sid := range sids {
+		if sid == nil || sid.String() != internetCapabilitySIDs[index] {
+			t.Fatalf("网络 capability 不正确：got %v want %s", sid, internetCapabilitySIDs[index])
+		}
+	}
+}
+
+func TestWindowsReadRootsRejectBroadDirectories(t *testing.T) {
+	root := t.TempDir()
+	accepted, err := windowsReadRootsForProcess([]string{root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(accepted) != 1 || !sameFile(t, accepted[0], root) {
+		t.Fatalf("普通只读目录未接受：%v", accepted)
+	}
+	if _, err := windowsReadRootsForProcess([]string{os.TempDir()}); err == nil {
+		t.Fatal("系统临时根目录不应被授予只读访问")
+	}
+	if _, err := windowsReadRootsForProcess([]string{filepath.VolumeName(root) + `\`}); err == nil {
+		t.Fatal("卷根目录不应被授予只读访问")
+	}
+}
+
+func TestWindowsReadRootsRejectJunctionEscape(t *testing.T) {
+	base := t.TempDir()
+	workspace := filepath.Join(base, "workspace")
+	target := filepath.Join(base, "target")
+	if err := os.MkdirAll(workspace, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(target, "child"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "junction")
+	if output, err := exec.Command("cmd.exe", "/C", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+		t.Skipf("当前环境不能创建目录联接：%v，%s", err, output)
+	}
+	if _, err := resolveIsolatedReadRoots(workspace, []string{link}); err == nil ||
+		(!strings.Contains(err.Error(), "符号链接") && !strings.Contains(err.Error(), "重解析点")) {
+		t.Fatalf("目录联接未被拒绝：%v", err)
+	}
+}
+
+func TestIsolatedProcessWindowsInternetCapability(t *testing.T) {
+	target := strings.TrimSpace(os.Getenv("TAYAMA_TEST_ISOLATED_NETWORK_URL"))
+	if target == "" {
+		t.Skip("设置 TAYAMA_TEST_ISOLATED_NETWORK_URL 后可验证 Windows 出网 capability")
+	}
+	root := t.TempDir()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(name string, network bool) isolatedProcessHelperResult {
+		t.Helper()
+		output := filepath.Join(root, name+".json")
+		result := RunIsolatedProcess(IsolatedProcessOptions{
+			Program: executable,
+			Args:    []string{"-test.run=^TestIsolatedProcessHelper$", "-test.v=false"},
+			Dir:     root,
+			Env: []string{
+				"TAYAMA_ISOLATED_HELPER=1",
+				"TAYAMA_HELPER_OUTPUT=" + output,
+				"TAYAMA_HELPER_HTTP=" + target,
+				"SYSTEMROOT=" + os.Getenv("SystemRoot"),
+				"WINDIR=" + os.Getenv("WINDIR"),
+				"PATHEXT=" + os.Getenv("PATHEXT"),
+				"PATH=" + os.Getenv("PATH"),
+			},
+			TimeoutSeconds: 20,
+			Network:        network,
+			ReadRoots:      []string{filepath.Dir(executable)},
+		})
+		if result.NotStarted != "" || result.TimedOut ||
+			result.ExitCode == nil || *result.ExitCode != 0 {
+			t.Fatalf("%s Windows 隔离进程失败：%+v", name, result)
+		}
+		data, err := os.ReadFile(output)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got isolatedProcessHelperResult
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	allowed := run("network-on", true)
+	if allowed.HTTPError != "" || allowed.HTTPStatus < 200 || allowed.HTTPStatus >= 400 {
+		t.Fatalf("Windows 出网 capability 未生效：%+v", allowed)
+	}
+	blocked := run("network-off", false)
+	if blocked.HTTPError == "" || blocked.HTTPStatus != 0 {
+		t.Fatalf("Windows 断网 capability 边界未生效：%+v", blocked)
+	}
+}
+
+func TestWindowsIsolatedCommandReadRootsAndOfflineBoundary(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		_, _ = writer.Write([]byte("must-not-connect"))
+	}))
+	defer server.Close()
+
+	base := t.TempDir()
+	workspace := filepath.Join(base, "workspace")
+	readParent := filepath.Join(base, "read-parent")
+	readRoot := filepath.Join(readParent, "deps")
+	outsideDir := filepath.Join(base, "outside")
+	for _, directory := range []string{workspace, readRoot, outsideDir} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readFile := filepath.Join(readRoot, "input.txt")
+	if err := os.WriteFile(readFile, []byte("trusted-read-root"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(outsideDir, "outside.txt")
+	if err := os.WriteFile(outsideFile, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := filepath.Join(workspace, "result.json")
+	result := RunIsolatedCommand(IsolatedCommandOptions{
+		Command: `"` + executable + `" -test.run=^TestIsolatedProcessHelper$ -test.v=false`,
+		Env: []string{
+			"TAYAMA_ISOLATED_HELPER=1",
+			"TAYAMA_HELPER_OUTPUT=" + output,
+			"TAYAMA_HELPER_HTTP=" + server.URL,
+			"TAYAMA_HELPER_READ=" + readFile,
+			"TAYAMA_HELPER_READ_WRITE=" + readFile,
+			"TAYAMA_HELPER_OUTSIDE=" + outsideFile,
+			"SYSTEMROOT=" + os.Getenv("SystemRoot"),
+			"WINDIR=" + os.Getenv("WINDIR"),
+			"PATHEXT=" + os.Getenv("PATHEXT"),
+			"PATH=" + os.Getenv("PATH"),
+		},
+		Workspace:      workspace,
+		TimeoutSeconds: 20,
+		ReadRoots:      []string{readRoot, filepath.Dir(executable)},
+	})
+	if result.NotStarted != "" || result.TimedOut ||
+		result.ExitCode == nil || *result.ExitCode != 0 {
+		t.Fatalf("Windows 隔离命令执行失败：%+v", result)
+	}
+	data, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got isolatedProcessHelperResult
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ReadError != "" || got.ReadValue != "trusted-read-root" {
+		t.Fatalf("隔离命令无法读取只读目录：%+v", got)
+	}
+	if got.ReadWrite != "blocked" || got.OutsideWrite != "blocked" {
+		t.Fatalf("隔离命令向只读目录或 Workspace 外写入成功：%+v", got)
+	}
+	if got.HTTPStatus != 0 || got.HTTPError == "" {
+		t.Fatalf("断网隔离命令仍能访问网络：%+v", got)
+	}
+	content, err := os.ReadFile(readFile)
+	if err != nil || string(content) != "trusted-read-root" {
+		t.Fatalf("只读目录文件被修改：%q, %v", content, err)
+	}
+	content, err = os.ReadFile(outsideFile)
+	if err != nil || string(content) != "original" {
+		t.Fatalf("Workspace 外文件被修改：%q, %v", content, err)
+	}
+
+	_, sidText, err := gateToolCapability()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !toolCapabilityAccessGranted(readRoot, sidText) {
+		t.Fatal("显式只读目录未获得 capability")
+	}
+	if toolCapabilityAccessGranted(readParent, sidText) {
+		t.Fatal("只读目录的父目录被隐式授予 capability")
+	}
+	if _, err := resolveIsolatedReadRoots(
+		workspace,
+		[]string{readRoot, strings.ToUpper(readRoot)},
+	); err == nil || !strings.Contains(err.Error(), "重复") {
+		t.Fatalf("Windows 大小写等价只读目录未被判重：%v", err)
 	}
 }
 
