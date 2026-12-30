@@ -181,7 +181,7 @@
 
 实现：`tayama-workflow ci` 是平台无关入口，自动记录编码交接、工作流和准入 `run_id`，写出 `ci-handoff.json`。等待模型审查的重复调用复用原准入；`BLOCKED`、`NOT_RUN` 和 `NEEDS_HUMAN` 有固定退出码。
 
-GitHub Actions 适配层已接入为仓库内复合 Action：按版本下载并校验 Release、运行 CI 准入、解析输出并上传工作流和门禁证据。调用模板使用 `pull_request` 和只读权限。2026-12-30 已在 OfferBuddy 的 GitHub 托管 Ubuntu Runner 完成准入、真实单测、Artifact 交接和 TayamaAgent 双平台 CI；真实 DeepSeek 最终审查又发现“准入信任 PR 内 `gates/registry.yml`”的 HIGH 安全边界问题，因此该验收项仍保持未完成，不能宣称可无条件关闭。
+GitHub Actions 适配层已接入为仓库内复合 Action：按版本下载并校验 Release、运行 CI 准入、解析输出并上传工作流和门禁证据。调用模板使用 `pull_request` 和只读权限。2026-12-30 已在 OfferBuddy 的 GitHub 托管 Ubuntu Runner 完成准入、真实单测、Artifact 交接和 TayamaAgent 双平台 CI；真实 DeepSeek 最终审查又发现“准入信任 PR 内 `gates/registry.yml`”的 HIGH 安全边界问题。该问题已修复为从不可变基线提交读取可信注册表、拒绝候选语义改写，并让准出复用准入固化策略；本地回归覆盖删除 Gate/命令改弱、删除注册表、自授权 ref、首次 bootstrap 和发布回放。该验收项仍需在新的真实 GitHub Runner 上重跑后关闭。
 
 质量报告模板已纳入共享平台和发布包，从受信任 Harness 引用加载 `harness-quality`，严格校验 Release Draft 后上传精确 Artifact。发布模板通过 Gate R5 再次核对模型调用、版本、双节产物和人工签字。本机已用 DeepSeek 完成真实最终审查和未签字准出验证；GitHub 托管的模型 Environment、质量报告和业务 Release 因用户暂不配置发布环境与凭据而继续保留为待办。
 

@@ -130,3 +130,38 @@ func TestCIResolveWindowsGateRejectsCommandLauncher(t *testing.T) {
 		t.Fatalf("应要求在 Windows 直接传入 .exe，实际错误：%v", err)
 	}
 }
+
+func TestCIForwardsTrustedRegistryRef(t *testing.T) {
+	repo := initCITestRepo(t)
+	gate := buildCIGateHelper(t)
+	command := exec.Command("git", "rev-parse", "HEAD")
+	command.Dir = repo
+	output, err := command.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	registryRef := strings.TrimSpace(string(output))
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"ci", "--repo-root", repo, "--task", "验证可信注册表", "--gate-bin", gate,
+		"--baseline", registryRef, "--registry-ref", registryRef,
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("CI 启动失败：%d %s", code, stderr.String())
+	}
+	var handoff ciHandoff
+	if err := json.Unmarshal(stdout.Bytes(), &handoff); err != nil {
+		t.Fatalf("CI 输出无效：%v\n%s", err, stdout.String())
+	}
+	record, err := agentruntime.OpenRun(repo, handoff.GateRunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, err := record.Input()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if contracts.String(input, "registry_ref") != registryRef {
+		t.Fatalf("准入没有收到可信注册表引用：%v", input)
+	}
+}

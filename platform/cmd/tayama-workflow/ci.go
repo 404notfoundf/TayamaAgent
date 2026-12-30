@@ -41,6 +41,7 @@ func runCI(args []string, stdout, stderr io.Writer) int {
 	reference := flags.String("reference", "", "")
 	workflowID := flags.String("workflow", "", "")
 	baseline := flags.String("baseline", "", "")
+	registryRef := flags.String("registry-ref", "", "")
 	gateBin := flags.String("gate-bin", "", "")
 	timeoutSeconds := flags.Int("timeout-seconds", ciDefaultTimeoutSeconds, "")
 	if err := flags.Parse(args); err != nil {
@@ -108,8 +109,13 @@ func runCI(args []string, stdout, stderr io.Writer) int {
 	if baselineValue == "" {
 		baselineValue = strings.TrimSpace(os.Getenv("TAYAMA_BASELINE"))
 	}
+	registryRefValue := strings.TrimSpace(*registryRef)
+	if registryRefValue == "" {
+		registryRefValue = strings.TrimSpace(os.Getenv("TAYAMA_REGISTRY_REF"))
+	}
 	result, err := runCIGate(
-		root, view.WorkflowID, baselineValue, *gateBin, time.Duration(*timeoutSeconds)*time.Second,
+		root, view.WorkflowID, baselineValue, registryRefValue,
+		*gateBin, time.Duration(*timeoutSeconds)*time.Second,
 	)
 	if err != nil {
 		fmt.Fprintln(stderr, "错误："+err.Error())
@@ -184,7 +190,10 @@ func writeCICodingHandoff(root string, state workflow.State) (string, error) {
 	return writeWorkflowJSON(root, state.WorkflowID, "ci-coding.json", value)
 }
 
-func runCIGate(root, workflowID, baseline, explicitBin string, timeout time.Duration) (map[string]any, error) {
+func runCIGate(
+	root, workflowID, baseline, registryRef, explicitBin string,
+	timeout time.Duration,
+) (map[string]any, error) {
 	bin, err := resolveCIGateBinary(explicitBin)
 	if err != nil {
 		return nil, err
@@ -194,6 +203,9 @@ func runCIGate(root, workflowID, baseline, explicitBin string, timeout time.Dura
 	args := []string{"admission", "--repo-root", root, "--json"}
 	if strings.TrimSpace(baseline) != "" {
 		args = append(args, "--baseline", strings.TrimSpace(baseline))
+	}
+	if strings.TrimSpace(registryRef) != "" {
+		args = append(args, "--registry-ref", strings.TrimSpace(registryRef))
 	}
 	command := agentruntime.CommandContext(ctx, bin, args...)
 	command.Dir = root

@@ -59,10 +59,11 @@ tayama-workflow signoff --workflow <workflow_id> --by <签字人>
 
 ```sh
 tayama-workflow ci --repo-root . --task "修复订单金额" --reference "issue-42" \
-  [--baseline main] [--gate-bin <tayama-gate>] [--timeout-seconds 900]
+  [--baseline main] [--registry-ref <可信提交>] \
+  [--gate-bin <tayama-gate>] [--timeout-seconds 900]
 ```
 
-`ci` 自动开始工作流、记录编码交接并调用 `tayama-gate admission`，然后恢复并关联准入运行。`PARTIAL` 会以 `ready_for_agent=true` 输出并保存到 `runs/workflows/<workflow_id>/ci-handoff.json`，等待 Agent 完成模型审查；这是退出码 `0` 的可继续状态。`BLOCKED`、`NOT_RUN`、`NEEDS_HUMAN` 分别返回 `1`、`2`、`4`。重复触发时传 `--workflow <workflow_id>`，等待审查的 `PARTIAL` 运行会被复用，不会再次创建准入。
+`ci` 自动开始工作流、记录编码交接并调用 `tayama-gate admission`，然后恢复并关联准入运行。`--registry-ref` 会约束准入从指定可信提交读取 `gates/registry.yml`；省略时 Gate 固定使用解析后的基线提交。`PARTIAL` 会以 `ready_for_agent=true` 输出并保存到 `runs/workflows/<workflow_id>/ci-handoff.json`，等待 Agent 完成模型审查；这是退出码 `0` 的可继续状态。`BLOCKED`、`NOT_RUN`、`NEEDS_HUMAN` 分别返回 `1`、`2`、`4`。重复触发时传 `--workflow <workflow_id>`，等待审查的 `PARTIAL` 运行会被复用，不会再次创建准入。
 
 该命令只约定输入、工作流关联、交接文件和退出码，不绑定具体托管平台。Windows 默认使用当前已发布且通过完整性校验的 gate 活动二进制；没有发布版本时使用 `tayama-workflow.exe` 同目录的 `tayama-gate.exe`。显式传入 `.cmd` 或 `.bat` 会被拒绝，避免通过 shell 拼接执行启动器。
 

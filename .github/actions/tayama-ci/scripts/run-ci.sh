@@ -17,6 +17,7 @@ args=(ci --repo-root "$TAYAMA_REPO_ROOT")
 [[ -z "${TAYAMA_TASK:-}" ]] || args+=(--task "$TAYAMA_TASK")
 [[ -z "${TAYAMA_REFERENCE:-}" ]] || args+=(--reference "$TAYAMA_REFERENCE")
 [[ -z "${TAYAMA_BASELINE:-}" ]] || args+=(--baseline "$TAYAMA_BASELINE")
+[[ -z "${TAYAMA_REGISTRY_REF:-}" ]] || args+=(--registry-ref "$TAYAMA_REGISTRY_REF")
 [[ -z "${TAYAMA_WORKFLOW:-}" ]] || args+=(--workflow "$TAYAMA_WORKFLOW")
 [[ -z "${TAYAMA_TIMEOUT_SECONDS:-}" ]] || args+=(--timeout-seconds "$TAYAMA_TIMEOUT_SECONDS")
 

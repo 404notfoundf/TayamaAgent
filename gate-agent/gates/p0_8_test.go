@@ -30,10 +30,14 @@ func slowUnitCommand(fixture *gateFixture, delay float64) string {
 
 func TestScriptGatesRunConcurrentlyWithIndependentDeadlines(t *testing.T) {
 	t.Run("intervals overlap", func(t *testing.T) {
-		fixture := newGateFixture(t)
+		fixture := newGateFixtureWith(t, func(item *gateFixture) {
+			item.registry(
+				item.command("sleep", "0.8"),
+				slowUnitCommand(item, 0.8),
+				nil,
+			)
+		})
 		fixture.goodChange()
-		lint := fixture.command("sleep", "0.8")
-		fixture.registry(lint, slowUnitCommand(fixture, 0.8), nil)
 		result := fixture.admission("")
 		if gateStatus(result, "lint") != "PASS" || gateStatus(result, "unit-test") != "PASS" {
 			t.Fatalf("并发 Gate 应全部通过：%v", result["gates"])
@@ -69,12 +73,12 @@ func TestScriptGatesRunConcurrentlyWithIndependentDeadlines(t *testing.T) {
 	})
 
 	t.Run("one gate timeout does not delay another", func(t *testing.T) {
-		fixture := newGateFixture(t)
-		fixture.goodChange()
-		lint := fixture.command("sleep", "30")
-		fixture.registry(lint, slowUnitCommand(fixture, 0.3), map[string]any{
-			"timeouts": map[string]any{"gate_seconds": 2, "run_seconds": 10},
+		fixture := newGateFixtureWith(t, func(item *gateFixture) {
+			item.registry(item.command("sleep", "30"), slowUnitCommand(item, 0.3), map[string]any{
+				"timeouts": map[string]any{"gate_seconds": 2, "run_seconds": 10},
+			})
 		})
+		fixture.goodChange()
 		result := fixture.admission("")
 		if gateStatus(result, "lint") != "NOT_RUN" ||
 			!strings.Contains(gateReason(t, fixture.repo, result, "lint"), "超时") {
@@ -86,12 +90,12 @@ func TestScriptGatesRunConcurrentlyWithIndependentDeadlines(t *testing.T) {
 	})
 
 	t.Run("overall deadline caps running commands", func(t *testing.T) {
-		fixture := newGateFixture(t)
-		fixture.goodChange()
-		lint := fixture.command("print", "ok")
-		fixture.registry(lint, slowUnitCommand(fixture, 30), map[string]any{
-			"timeouts": map[string]any{"gate_seconds": 30, "run_seconds": 10},
+		fixture := newGateFixtureWith(t, func(item *gateFixture) {
+			item.registry(item.command("print", "ok"), slowUnitCommand(item, 30), map[string]any{
+				"timeouts": map[string]any{"gate_seconds": 30, "run_seconds": 10},
+			})
 		})
+		fixture.goodChange()
 		result := fixture.admission("")
 		if gateStatus(result, "lint") != "PASS" || gateStatus(result, "unit-test") != "NOT_RUN" {
 			log, _ := os.ReadFile(filepath.Join(
@@ -121,12 +125,13 @@ func gateReason(t *testing.T, repo string, result map[string]any, gateID string)
 }
 
 func TestUnitGateRequiresRelatedTest(t *testing.T) {
-	fixture := newGateFixture(t)
+	fixture := newGateFixtureWith(t, func(item *gateFixture) {
+		item.registry(item.command("lint"), item.command("print", "all green"), nil)
+	})
 	fixture.goodChange()
 	if err := os.Remove(filepath.Join(fixture.repo, "tests", "test_price.py")); err != nil {
 		t.Fatal(err)
 	}
-	fixture.registry(fixture.command("lint"), fixture.command("print", "all green"), nil)
 	result := fixture.admission("")
 	if gateStatus(result, "unit-test") != "PARTIAL" {
 		t.Fatalf("缺少对应测试应停在 PARTIAL：%v", result["gates"])
@@ -147,9 +152,13 @@ func TestUnitGateRequiresRelatedTest(t *testing.T) {
 	}
 }
 
-func behindFixture(t *testing.T) *gateFixture {
+func behindFixture(t *testing.T, policy string) *gateFixture {
 	t.Helper()
-	fixture := newGateFixture(t)
+	fixture := newGateFixtureWith(t, func(item *gateFixture) {
+		item.registry(item.command("lint"), item.command("unittest"), map[string]any{
+			"branch_policy": policy,
+		})
+	})
 	fixture.goodChange()
 	fixture.commit("feature")
 	testutil.Git(t, fixture.repo, "checkout", "-q", "main")
@@ -161,10 +170,7 @@ func behindFixture(t *testing.T) *gateFixture {
 
 func TestBranchBehindPoliciesAndExplicitSync(t *testing.T) {
 	t.Run("block", func(t *testing.T) {
-		fixture := behindFixture(t)
-		fixture.registry(fixture.command("lint"), fixture.command("unittest"), map[string]any{
-			"branch_policy": "block",
-		})
+		fixture := behindFixture(t, "block")
 		result := fixture.admission("")
 		if resultStatus(result) != "BLOCKED" || contracts.String(result, "human_action") != "sync_branch" {
 			t.Fatalf("block 策略应阻断并指向同步：%v", result)
@@ -172,14 +178,10 @@ func TestBranchBehindPoliciesAndExplicitSync(t *testing.T) {
 	})
 
 	t.Run("sync waits for explicit command", func(t *testing.T) {
-		fixture := behindFixture(t)
+		fixture := behindFixture(t, "sync")
 		testutil.Write(t, fixture.repo, ".git/info/exclude", "runs/\n")
 		testutil.Git(t, fixture.repo, "config", "user.name", "t")
 		testutil.Git(t, fixture.repo, "config", "user.email", "t@t")
-		fixture.registry(fixture.command("lint"), fixture.command("unittest"), map[string]any{
-			"branch_policy": "sync",
-		})
-		fixture.commit("sync policy")
 		gate := fixture.admission("")
 		if resultStatus(gate) != "NEEDS_HUMAN" || contracts.String(gate, "human_action") != "sync_branch" {
 			t.Fatalf("sync 策略应等待人工动作：%v", gate)

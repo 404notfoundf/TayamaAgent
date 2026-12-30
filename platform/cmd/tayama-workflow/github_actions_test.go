@@ -47,7 +47,7 @@ func TestGitHubCompositeActionContract(t *testing.T) {
 	}
 	for _, input := range []string{
 		"operation", "version", "repository", "release-base-url", "archive-path", "github-token",
-		"repo-root", "task", "reference", "baseline", "workflow",
+		"repo-root", "task", "reference", "baseline", "registry-ref", "workflow",
 		"upload-artifact", "artifact-name", "retention-days",
 		"gate-run-id", "agent-runner", "agent-runner-args", "agent-skill-file",
 		"harness-skill-file", "cursor-home", "cursor-api-key", "agent-timeout-seconds",
@@ -88,7 +88,8 @@ func TestGitHubActionsTemplateUsesReadOnlyPullRequests(t *testing.T) {
 		"fetch-depth: 0",
 		"persist-credentials: false",
 		".github/actions/tayama-ci@v0.1.3",
-		"github.event.pull_request.base.ref",
+		"baseline: ${{ github.event.pull_request.base.sha }}",
+		"registry-ref: ${{ github.event.pull_request.base.sha }}",
 		"protected final Agent review workflow",
 		"artifact-name: tayama-admission-",
 	} {
@@ -98,6 +99,14 @@ func TestGitHubActionsTemplateUsesReadOnlyPullRequests(t *testing.T) {
 	}
 	if strings.Contains(body, "pull_request_target") {
 		t.Fatal("调用模板不能使用 pull_request_target")
+	}
+	for _, script := range []string{
+		".github/actions/tayama-ci/scripts/run-ci.sh",
+		".github/actions/tayama-ci/scripts/run-ci.ps1",
+	} {
+		if !strings.Contains(githubActionFile(t, script), "--registry-ref") {
+			t.Fatalf("%s 没有转发 registry-ref", script)
+		}
 	}
 }
 

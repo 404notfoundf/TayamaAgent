@@ -42,6 +42,10 @@ inputs:
     description: Baseline ref used by the gate. The repository registry chooses the default when empty.
     required: false
     default: ""
+  registry-ref:
+    description: Immutable trusted Git commit used for admission gates and commands. Defaults to the resolved baseline commit when empty.
+    required: false
+    default: ""
   workflow:
     description: Existing workflow ID to resume instead of starting a new workflow.
     required: false
@@ -209,6 +213,7 @@ runs:
         TAYAMA_TASK: ${{ inputs.task }}
         TAYAMA_REFERENCE: ${{ inputs.reference }}
         TAYAMA_BASELINE: ${{ inputs.baseline }}
+        TAYAMA_REGISTRY_REF: ${{ inputs.registry-ref }}
         TAYAMA_WORKFLOW: ${{ inputs.workflow }}
         TAYAMA_TIMEOUT_SECONDS: ${{ inputs.timeout-seconds }}
       run: bash "$TAYAMA_ACTION_PATH/scripts/run-ci.sh"
@@ -224,6 +229,7 @@ runs:
         TAYAMA_TASK: ${{ inputs.task }}
         TAYAMA_REFERENCE: ${{ inputs.reference }}
         TAYAMA_BASELINE: ${{ inputs.baseline }}
+        TAYAMA_REGISTRY_REF: ${{ inputs.registry-ref }}
         TAYAMA_WORKFLOW: ${{ inputs.workflow }}
         TAYAMA_TIMEOUT_SECONDS: ${{ inputs.timeout-seconds }}
       run: "& (Join-Path $env:TAYAMA_ACTION_PATH 'scripts/run-ci.ps1')"

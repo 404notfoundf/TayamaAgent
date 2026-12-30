@@ -52,10 +52,13 @@ class T(unittest.TestCase):
 	testutil.Git(t, repo, "add", "-A")
 	testutil.Git(t, repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
 		"commit", "-q", "-m", "base")
+	baseCommit := strings.TrimSpace(testutil.Git(t, repo, "rev-parse", "HEAD"))
 	testutil.Git(t, repo, "checkout", "-q", "-b", "feature")
 	testutil.Write(t, repo, "src/price.py", "def discount(amount, percent):\n    return 1\n")
 	var stdout, stderr bytes.Buffer
-	code := run([]string{"admission", "--repo-root", repo, "--advisor"}, &stdout, &stderr)
+	code := run([]string{
+		"admission", "--repo-root", repo, "--registry-ref", baseCommit, "--advisor",
+	}, &stdout, &stderr)
 	if code != 3 {
 		t.Fatalf("退出码应为 3：%d\nstdout=%s\nstderr=%s", code, stdout.String(), stderr.String())
 	}

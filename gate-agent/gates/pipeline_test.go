@@ -41,6 +41,10 @@ type gateFixture struct {
 }
 
 func newGateFixture(t *testing.T) *gateFixture {
+	return newGateFixtureWith(t, nil)
+}
+
+func newGateFixtureWith(t *testing.T, configure func(*gateFixture)) *gateFixture {
 	t.Helper()
 	installTestHarnessSkills(t, "expert-reviewer", "harness-quality", "arch-review", "security-audit")
 	fixture := &gateFixture{
@@ -55,6 +59,9 @@ func newGateFixture(t *testing.T) *gateFixture {
 	testutil.Write(t, fixture.repo, "tests/test_price.py", gateTest)
 	testutil.Write(t, fixture.repo, "lint.py", lintScript)
 	fixture.registry(fixture.command("lint"), fixture.command("unittest"), nil)
+	if configure != nil {
+		configure(fixture)
+	}
 	fixture.commit("base")
 	testutil.Git(t, fixture.repo, "checkout", "-q", "-b", "feature")
 	return fixture
@@ -401,12 +408,14 @@ func TestGateAcceptance(t *testing.T) {
 	})
 
 	t.Run("registry commands run in an isolated copy", func(t *testing.T) {
-		fixture := newGateFixture(t)
+		command := ""
+		fixture := newGateFixtureWith(t, func(item *gateFixture) {
+			command = item.command("write", "generated.txt", "x")
+			item.registry(command, item.command("unittest"), nil)
+		})
 		fixture.goodChange()
 		testutil.Write(t, fixture.repo, "notes.txt", "keep me\n")
 		beforePrice, _ := os.ReadFile(filepath.Join(fixture.repo, "src", "price.py"))
-		command := fixture.command("write", "generated.txt", "x")
-		fixture.registry(command, fixture.command("unittest"), nil)
 		final := fixture.submit(fixture.admission(""), cleanReview(nil))
 		if resultStatus(final) != "PASS" {
 			t.Fatalf("隔离副本中的命令应正常完成：%v", final)
@@ -422,15 +431,15 @@ func TestGateAcceptance(t *testing.T) {
 	})
 
 	t.Run("dependency preparation must succeed", func(t *testing.T) {
-		fixture := newGateFixture(t)
-		fixture.goodChange()
-		prepare := fixture.command("write-fail", "prepared.txt", "x")
-		fixture.registry("", fixture.command("unittest"), map[string]any{
-			"commands": map[string]any{
-				"lint": fixture.command("lint"), "test": fixture.command("unittest"),
-				"prepare": prepare,
-			},
+		fixture := newGateFixtureWith(t, func(item *gateFixture) {
+			item.registry("", item.command("unittest"), map[string]any{
+				"commands": map[string]any{
+					"lint": item.command("lint"), "test": item.command("unittest"),
+					"prepare": item.command("write-fail", "prepared.txt", "x"),
+				},
+			})
 		})
+		fixture.goodChange()
 		result := fixture.admission("")
 		if resultStatus(result) != "NOT_RUN" || gateStatus(result, "lint") != "NOT_RUN" ||
 			gateStatus(result, "unit-test") != "NOT_RUN" {
@@ -493,19 +502,27 @@ func TestGateAcceptance(t *testing.T) {
 	})
 
 	t.Run("tool not started and timeout", func(t *testing.T) {
-		fixture := newGateFixture(t)
-		fixture.goodChange()
-		for _, lint := range []string{"no_such_tool_xyz check", fixture.command("-m", "no_such_module_xyz", "check")} {
-			fixture.registry(lint, fixture.command("unittest"), nil)
+		lints := []string{"no_such_tool_xyz check", ""}
+		for _, lint := range lints {
+			fixture := newGateFixtureWith(t, func(item *gateFixture) {
+				if lint == "" {
+					lint = item.command("-m", "no_such_module_xyz", "check")
+				}
+				item.registry(lint, item.command("unittest"), nil)
+			})
+			fixture.goodChange()
 			first := fixture.admission("")
 			final := fixture.submit(first, cleanReview(nil))
 			if resultStatus(final) != "NOT_RUN" || gateStatus(final, "lint") != "NOT_RUN" {
 				t.Fatalf("工具未启动应为 NOT_RUN：%v", final)
 			}
 		}
-		fixture.registry(fixture.command("sleep", "30"),
-			fixture.command("unittest"),
-			map[string]any{"timeouts": map[string]any{"gate_seconds": 1, "run_seconds": 60}})
+		fixture := newGateFixtureWith(t, func(item *gateFixture) {
+			item.registry(item.command("sleep", "30"),
+				item.command("unittest"),
+				map[string]any{"timeouts": map[string]any{"gate_seconds": 1, "run_seconds": 60}})
+		})
+		fixture.goodChange()
 		first := fixture.admission("")
 		if resultStatus(first) != "NOT_RUN" {
 			t.Fatalf("超时应为 NOT_RUN：%v", first)
@@ -539,14 +556,14 @@ func TestGateAcceptance(t *testing.T) {
 		}
 	})
 
-	t.Run("broken registry", func(t *testing.T) {
+	t.Run("broken candidate registry blocks", func(t *testing.T) {
 		fixture := newGateFixture(t)
 		fixture.goodChange()
 		for _, body := range []string{"gates: [", "gates: []", "gates:\n  - id: unknown\n"} {
 			testutil.Write(t, fixture.repo, "gates/registry.yml", body)
 			result := fixture.admission("")
-			if resultStatus(result) != "NOT_RUN" || result["gates"] != nil {
-				t.Fatalf("损坏注册表应为 NOT_RUN：%v", result)
+			if resultStatus(result) != "BLOCKED" || gateStatus(result, "registry") != "BLOCKED" {
+				t.Fatalf("候选注册表损坏应在执行前阻断：%v", result)
 			}
 		}
 	})
@@ -687,11 +704,12 @@ func TestGateRules(t *testing.T) {
 	})
 
 	t.Run("release command is isolated", func(t *testing.T) {
-		fixture := newGateFixture(t)
+		fixture := newGateFixtureWith(t, func(item *gateFixture) {
+			command := item.command("write", "release-generated.txt", "x")
+			item.registry(command, command, nil)
+		})
 		fixture.goodChange()
 		fixture.submit(fixture.admission(""), cleanReview(nil))
-		command := fixture.command("write", "release-generated.txt", "x")
-		fixture.registry(command, command, nil)
 		result := fixture.release("张三")
 		if checkStatus(result, "R2") != "PASS" {
 			t.Fatalf("准出命令应在隔离副本中运行：%v", result)

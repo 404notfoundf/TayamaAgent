@@ -3,10 +3,12 @@ package gate
 import (
 	"bytes"
 	"os"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 
 	contracts "tayamaagent.local/platform/contracts"
+	agentruntime "tayamaagent.local/platform/runtime"
 )
 
 var runnerByGate = map[string]string{
@@ -16,6 +18,7 @@ var runnerByGate = map[string]string{
 var allowedModes = map[string]bool{"admission": true, "release": true}
 
 const maxRegistryBytes int64 = 1 << 20
+const registryPath = "gates/registry.yml"
 
 type GateConfig struct {
 	ID       string
@@ -32,6 +35,16 @@ type Registry struct {
 	RunSeconds      float64
 	Commands        map[string]string
 	Gates           []GateConfig
+}
+
+type registrySnapshot struct {
+	Config Registry
+	Data   []byte
+	Source string
+	Ref    string
+	Commit string
+	Blob   string
+	SHA256 string
 }
 
 func (registry Registry) Select(mode string) []GateConfig {
@@ -75,7 +88,7 @@ func seconds(values map[string]any, name string, fallback float64) (float64, err
 
 func LoadRegistry(repo string) (Registry, error) {
 	data, truncated, err := contracts.ReadRegularFileWithin(
-		repo, "gates/registry.yml", maxRegistryBytes,
+		repo, registryPath, maxRegistryBytes,
 	)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -86,6 +99,10 @@ func LoadRegistry(repo string) (Registry, error) {
 	if truncated {
 		return Registry{}, contracts.Errorf("注册表超过 %d 字节大小上限", maxRegistryBytes)
 	}
+	return parseRegistry(data)
+}
+
+func parseRegistry(data []byte) (Registry, error) {
 	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
 	var raw map[string]any
 	if err := yaml.Unmarshal(data, &raw); err != nil {
@@ -204,4 +221,105 @@ func LoadRegistry(repo string) (Registry, error) {
 		GateSeconds: gateSeconds, RunSeconds: runSeconds,
 		Commands: commands, Gates: gates,
 	}, nil
+}
+
+func resolveCommit(repo, ref string) (string, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return "", contracts.Errorf("可信注册表引用不能为空")
+	}
+	result, err := agentruntime.Git(
+		repo, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}",
+	)
+	if err != nil {
+		return "", err
+	}
+	if result.ExitCode != 0 {
+		return "", contracts.Errorf("可信注册表引用不是有效提交：%s", ref)
+	}
+	commit := strings.TrimSpace(result.Stdout)
+	if commit == "" {
+		return "", contracts.Errorf("可信注册表引用没有解析为提交：%s", ref)
+	}
+	return commit, nil
+}
+
+func loadRegistryAtRef(repo, ref, source string) (registrySnapshot, error) {
+	commit, err := resolveCommit(repo, ref)
+	if err != nil {
+		return registrySnapshot{}, err
+	}
+	return loadRegistryAtCommit(repo, commit, ref, source)
+}
+
+func loadRegistryAtCommit(repo, commit, ref, source string) (registrySnapshot, error) {
+	tree, err := agentruntime.Git(
+		repo, "ls-tree", "-z", commit, "--", registryPath,
+	)
+	if err != nil {
+		return registrySnapshot{}, err
+	}
+	if tree.ExitCode != 0 {
+		return registrySnapshot{}, contracts.Errorf(
+			"无法读取提交 %s 的注册表：%s", commit, strings.TrimSpace(tree.Stderr),
+		)
+	}
+	entries := strings.Split(strings.TrimSuffix(tree.Stdout, "\x00"), "\x00")
+	if len(entries) != 1 || entries[0] == "" {
+		return registrySnapshot{}, contracts.Errorf(
+			"可信基线提交 %s 缺少普通文件 %s", commit, registryPath,
+		)
+	}
+	metadata, path, ok := strings.Cut(entries[0], "\t")
+	fields := strings.Fields(metadata)
+	if !ok || path != registryPath || len(fields) != 3 ||
+		(fields[0] != "100644" && fields[0] != "100755") || fields[1] != "blob" {
+		return registrySnapshot{}, contracts.Errorf(
+			"可信基线提交 %s 的 %s 不是普通文件", commit, registryPath,
+		)
+	}
+	blob := fields[2]
+	result, err := agentruntime.Git(repo, "cat-file", "blob", blob)
+	if err != nil {
+		return registrySnapshot{}, err
+	}
+	if result.ExitCode != 0 {
+		return registrySnapshot{}, contracts.Errorf(
+			"无法读取可信注册表 blob %s：%s", blob, strings.TrimSpace(result.Stderr),
+		)
+	}
+	data := []byte(result.Stdout)
+	if int64(len(data)) > maxRegistryBytes {
+		return registrySnapshot{}, contracts.Errorf(
+			"可信注册表超过 %d 字节大小上限", maxRegistryBytes,
+		)
+	}
+	config, err := parseRegistry(data)
+	if err != nil {
+		return registrySnapshot{}, err
+	}
+	return registrySnapshot{
+		Config: config, Data: data, Source: source, Ref: ref, Commit: commit,
+		Blob: blob, SHA256: contracts.SHA256Bytes(data),
+	}, nil
+}
+
+func registryCommitIsAncestor(repo, registryCommit, baselineCommit string) error {
+	result, err := agentruntime.Git(
+		repo, "merge-base", "--is-ancestor", registryCommit, baselineCommit,
+	)
+	if err != nil {
+		return err
+	}
+	if result.ExitCode == 0 {
+		return nil
+	}
+	if result.ExitCode == 1 {
+		return contracts.Errorf(
+			"可信注册表提交 %s 不在基线提交 %s 的历史中", registryCommit, baselineCommit,
+		)
+	}
+	return contracts.Errorf(
+		"无法校验可信注册表历史关系：%s", strings.TrimSpace(result.Stderr),
+	)
 }

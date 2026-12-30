@@ -11,7 +11,7 @@ pull_request
   -> 业务仓 checkout
   -> tayama-ci Action: admission
   -> tayama-workflow ci
-  -> tayama-gate admission --json
+  -> tayama-gate admission --json --registry-ref <PR base SHA>
   -> 上传 workflow + gate run
   -> workflow_run
   -> 同仓检查 + Environment 审批
@@ -77,7 +77,7 @@ Gate 把 `conclusion`、模型信息和成本交给现有 `SubmitReview`。执�
 
 Commit Status 的上下文固定为 `tayama/gate`，目标 SHA 使用上游 PR 的 `head_sha`。admission Job 成功只表示已经准备好最终 Agent 审查；最终状态只由受保护 review Job 回写。
 
-发布 Job 只接受显式 `admission_run_id`、完整提交 SHA 和人工签字。`ReleaseRun` 不再从多个运行中择优选择最近记录。R1 校验该运行的完整性、`PASS` 状态和与发布工作区一致的代码指纹。
+发布 Job 只接受显式 `admission_run_id`、完整提交 SHA 和人工签字。`ReleaseRun` 不再从多个运行中择优选择最近记录。R1 校验该运行的完整性、可信注册表来源、`PASS` 状态和与发布工作区一致的代码指纹，并复用准入回放中固化的注册表。
 
 ## 权限与信任边界
 
@@ -90,6 +90,7 @@ Commit Status 的上下文固定为 `tayama/gate`，目标 SHA 使用上游 PR �
 7. Cursor 业务脚本沙箱不继承 `CURSOR_API_KEY`；只有最终模型执行器进程获得该显式输入。
 8. `release-draft.json` 必须来自真实 `harness-quality` 执行并包含人工签字事实，GitHub Environment 审批不能替代 R4/R5。
 9. Harness Skill 在 Runner 临时目录组装，不留在业务仓工作区，因此不会改变 R1 的提交指纹。
+10. PR 准入把 `baseline` 和 `registry-ref` 固定到目标提交的完整 SHA，只从该提交读取可信注册表，并校验注册表提交位于基线历史中。PR 工作区注册表只有语义与基线一致时才可运行，策略改写直接阻断；首次接入和策略升级必须先进入受保护基线。
 
 ## 安装与归档
 

@@ -40,10 +40,12 @@ pull_request
 
 ```text
 tayama-workflow ci
-  -> tayama-gate admission --json
+  -> tayama-gate admission --json --baseline <base-sha> --registry-ref <base-sha>
   -> 解析 ci-handoff.json
   -> 上传 workflow 和 gate run 目录
 ```
+
+调用模板把 PR 的目标提交 `github.event.pull_request.base.sha` 同时传给 `baseline` 和 `registry-ref`。准入只从该不可变提交读取 `gates/registry.yml`；PR 删除 Gate、把测试命令改为空操作或改写其他策略都会在执行脚本前得到 `BLOCKED`。Action 的 `registry-ref` 输入也可用于其他受信任调用方，并会通过两个平台的脚本原样转发；普通 PR 工作流不能把该输入改为 PR head SHA 来获得策略信任，因为 Action 自身和调用模板必须由受保护默认分支提供。
 
 Artifact 名固定为 `tayama-admission-<run_id>-<run_attempt>`，供后续最终审查工作流精确下载。
 上传时多个目录的共同父目录会被 Artifact 裁掉，最终审查必须把下载目录设为 `runs`，恢复 Gate 所需的 `runs/<gate-run-id>` 布局。
@@ -141,6 +143,7 @@ R1 只检查指定的准入运行，并重新校验其完整性清单和当前�
 - 发布绑定完整提交 SHA、精确准入运行和显式人工签字；Artifact 数量或审批通过本身不能代替 Gate 规则。
 - 下载的归档必须通过 Release 附带的 SHA-256 校验；模型响应、日志和 Harness 产物继续经过脱敏与运行完整性清单校验。
 - GitHub Release 仓库、固定 Action 标签、受保护 Environment 和人工审批共同构成授权链。SHA-256 与运行完整性清单用于发现损坏或篡改，不单独证明产物来自某个发布者。
-- 准入当前会把被审查提交中的 `gates/registry.yml` 作为回放策略执行。受保护最终审查会拒绝没有有效审查证据的运行，因此不能仅凭准入结果获得最终通过；若要把准入阶段本身也当作不可绕过的信任边界，还必须在 Gate 或受保护工作流中加载可信基线注册表，禁止 PR 自行删除或改写必需 Gate 与命令。
+- 准入从固定的基线提交读取 `gates/registry.yml`，校验注册表提交位于基线历史中，并把可信原始字节写入回放和结果证据。候选工作区注册表只有在语义完全一致时才可继续，任何 Gate、命令、超时或策略变化都会在业务脚本运行前阻断。首次接入和后续策略升级由维护者通过受保护基线路径完成，普通 PR 不提供自授权 bootstrap。
+- 准出读取并重新校验准入回放中固化的注册表摘要和来源，不采用发布工作区的新策略。旧准入如果缺少 `registry_source`、`registry_commit`、`registry_blob` 或 `registry_sha256`，R1 保持 `NOT_RUN`。
 
 Linux Gate 仍需 Runner 提供并允许运行 `bwrap`。环境不满足时返回 `NOT_RUN`，不会降级为未隔离执行。

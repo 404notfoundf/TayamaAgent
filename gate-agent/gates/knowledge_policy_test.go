@@ -194,11 +194,12 @@ gates:
 }
 
 func TestReleaseBlocksConfiguredKnowledgePolicyWithoutSync(t *testing.T) {
-	fixture := newGateFixture(t)
-	fixture.goodChange()
-	fixture.registry(fixture.command("lint"), fixture.command("unittest"), map[string]any{
-		"knowledge_policy": "block",
+	fixture := newGateFixtureWith(t, func(item *gateFixture) {
+		item.registry(item.command("lint"), item.command("unittest"), map[string]any{
+			"knowledge_policy": "block",
+		})
 	})
+	fixture.goodChange()
 	testutil.Write(t, fixture.repo, "knowledge/README.md", "# Knowledge\n")
 	testutil.Write(t, fixture.repo, "knowledge/map.yml", "version: 1\nrules: []\n")
 	admission := fixture.admission("")

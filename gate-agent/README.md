@@ -27,7 +27,7 @@ go build -buildvcs=false -o tayama-gate.exe .
 在 Cursor 中说“跑门禁”或“能不能放行”，由 `.cursor/skills/gate-agent/SKILL.md` 驱动。也可以直接运行：
 
 ```bash
-tayama-gate admission --repo-root <业务仓> [--advisor]
+tayama-gate admission --repo-root <业务仓> [--baseline <提交或分支>] [--registry-ref <可信提交>] [--advisor]
 tayama-gate review-agent --repo-root <业务仓> --run-id <id> --runner <Agent执行器> [--json]
 tayama-gate review --repo-root <业务仓> --run-id <id> --file <审查结论.json>
 tayama-gate release --repo-root <业务仓> [--admission-run-id <准入id>] [--file <release-draft.json>] [--signoff-by <签字人>] [--json]
@@ -44,6 +44,12 @@ tayama-gate prune --repo-root <业务仓> --keep 20 [--max-age-days 30] [--max-s
 ```
 
 准入分两段：脚本先算增量、跑 lint 和单测，此时状态为 `PARTIAL`；模型审查结论提交并通过校验后，才得到最终状态。
+
+准入不会使用功能分支中的 `gates/registry.yml` 决定检查项或命令。未传 `--registry-ref` 时，程序把解析后的基线提交固定为完整 SHA，并从该提交读取 `gates/registry.yml`；显式传入时还会校验该提交位于基线历史中。可信注册表必须是提交中的普通文件，不能是符号链接、子模块或超过 1 MiB 的文件。
+
+工作区注册表仍需能正常解析，且与可信基线语义一致；删除文件、删除 Gate、修改 `required`、命令、超时或策略都会在运行脚本前以 `registry BLOCKED` 结束。仅改注释、空白或换行等无语义差异可以通过。注册表策略升级必须由维护者先通过受保护基线路径提交；首次接入也采用同样流程，普通 PR 不能用自己的注册表完成自授权。
+
+可信注册表原始字节、来源类型、引用、提交 SHA、Git blob OID 和内容摘要写入 `evidence/replay/registry.yml`、`evidence/replay/manifest.json`、`evidence/registry-source.json` 和运行结果。准出会校验并复用准入固化的注册表，旧准入若缺少可信来源证据则保持 `NOT_RUN`，不会回退到当前工作区策略。
 
 `admission`、`review`、`review-agent` 和 `release` 支持 `--json`，只输出一个可由严格 JSON 解析器读取的结果对象，供共享平台和 CI 调用；省略时继续输出便于人阅读的结果卡。`review-agent` 使用普通最终准入提示词启动真实执行器，并把模型响应交回原准入运行的事务和完整性清单。
 

@@ -26,6 +26,9 @@ if (-not [string]::IsNullOrWhiteSpace($env:TAYAMA_REFERENCE)) {
 if (-not [string]::IsNullOrWhiteSpace($env:TAYAMA_BASELINE)) {
     $arguments += @("--baseline", $env:TAYAMA_BASELINE)
 }
+if (-not [string]::IsNullOrWhiteSpace($env:TAYAMA_REGISTRY_REF)) {
+    $arguments += @("--registry-ref", $env:TAYAMA_REGISTRY_REF)
+}
 if (-not [string]::IsNullOrWhiteSpace($env:TAYAMA_WORKFLOW)) {
     $arguments += @("--workflow", $env:TAYAMA_WORKFLOW)
 }

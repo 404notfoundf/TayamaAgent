@@ -61,13 +61,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 		flags := newFlagSet("admission", stderr)
 		repo := flags.String("repo-root", "", "")
 		baseline := flags.String("baseline", "", "")
+		registryRef := flags.String("registry-ref", "", "")
 		previous := flags.String("prev-run-id", "", "")
 		advisor := flags.Bool("advisor", false, "")
 		jsonOutput := flags.Bool("json", false, "")
 		if err := flags.Parse(args[1:]); err != nil {
 			return 2
 		}
-		result, err := gates.AdmissionWithAdvisor(*repo, *baseline, *previous, *advisor)
+		result, err := gates.AdmissionWithRegistry(
+			*repo, *baseline, *previous, *registryRef, *advisor,
+		)
 		return outputResult(result, err, stdout, stderr, *jsonOutput)
 
 	case "review-agent":

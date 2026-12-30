@@ -22,7 +22,7 @@ import (
 	agentruntime "tayamaagent.local/platform/runtime"
 )
 
-const replaySchemaVersion = 1
+const replaySchemaVersion = 2
 
 const (
 	maxReplayFileBytes           int64 = 128 << 20
@@ -40,15 +40,20 @@ type replayFile struct {
 }
 
 type replayManifest struct {
-	SchemaVersion int          `json:"schema_version"`
-	CreatedAt     string       `json:"created_at"`
-	Baseline      string       `json:"baseline"`
-	Head          string       `json:"head"`
-	Input         string       `json:"input"`
-	BaseArchive   string       `json:"base_archive"`
-	Diff          string       `json:"diff"`
-	Registry      string       `json:"registry"`
-	Files         []replayFile `json:"files"`
+	SchemaVersion  int          `json:"schema_version"`
+	CreatedAt      string       `json:"created_at"`
+	Baseline       string       `json:"baseline"`
+	Head           string       `json:"head"`
+	Input          string       `json:"input"`
+	BaseArchive    string       `json:"base_archive"`
+	Diff           string       `json:"diff"`
+	Registry       string       `json:"registry"`
+	RegistrySource string       `json:"registry_source,omitempty"`
+	RegistryRef    string       `json:"registry_ref,omitempty"`
+	RegistryCommit string       `json:"registry_commit,omitempty"`
+	RegistryBlob   string       `json:"registry_blob,omitempty"`
+	RegistrySHA256 string       `json:"registry_sha256,omitempty"`
+	Files          []replayFile `json:"files"`
 }
 
 func safeReplayPath(root, name string) (string, error) {
@@ -308,7 +313,7 @@ func saveReplay(
 	ctx context.Context,
 	repo, target, base, patch string,
 	input map[string]any,
-	registry string,
+	registry registrySnapshot,
 ) error {
 	if _, err := os.Stat(target); err == nil {
 		return contracts.Errorf("回放包已存在：%s", target)
@@ -337,14 +342,7 @@ func saveReplay(
 	if contracts.ContainsCredential(patch) {
 		return contracts.Errorf("拒绝保存包含疑似凭据的增量 diff")
 	}
-	registryData, truncated, err := contracts.ReadRegularFile(registry, maxRegistryBytes)
-	if err != nil {
-		return contracts.Errorf("无法读取注册表：%v", err)
-	}
-	if truncated {
-		return contracts.Errorf("注册表超过 %d 字节大小上限", maxRegistryBytes)
-	}
-	if contracts.ContainsCredential(string(registryData)) {
+	if contracts.ContainsCredential(string(registry.Data)) {
 		return contracts.Errorf("拒绝复制包含疑似凭据的注册表")
 	}
 	if err := validateSnapshotFiles(repo, base); err != nil {
@@ -369,7 +367,7 @@ func saveReplay(
 	if err := contracts.WriteRedactedJSON(filepath.Join(target, "input.json"), input); err != nil {
 		return err
 	}
-	if err := writeReplayBytes(filepath.Join(target, "registry.yml"), registryData); err != nil {
+	if err := writeReplayBytes(filepath.Join(target, "registry.yml"), registry.Data); err != nil {
 		return contracts.Errorf("无法保存注册表：%v", err)
 	}
 	files, err := snapshotFiles(repo, base, target)
@@ -384,6 +382,9 @@ func saveReplay(
 		SchemaVersion: replaySchemaVersion, CreatedAt: contracts.NowISO(),
 		Baseline: base, Head: strings.TrimSpace(head), Input: "input.json",
 		BaseArchive: "base.zip", Diff: "diff.patch", Registry: "registry.yml", Files: files,
+		RegistrySource: registry.Source, RegistryRef: registry.Ref,
+		RegistryCommit: registry.Commit, RegistryBlob: registry.Blob,
+		RegistrySHA256: registry.SHA256,
 	}
 	encoded, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -680,6 +681,56 @@ func MaterializeReplay(replayDir, target string) error {
 	return nil
 }
 
+func loadReplayRegistry(replayDir string) (registrySnapshot, error) {
+	if err := verifyReplay(replayDir); err != nil {
+		return registrySnapshot{}, err
+	}
+	manifestData, truncated, err := contracts.ReadRegularFile(
+		filepath.Join(replayDir, "manifest.json"), maxReplayMetadataBytes,
+	)
+	if err != nil {
+		return registrySnapshot{}, err
+	}
+	if truncated {
+		return registrySnapshot{}, contracts.Errorf(
+			"回放清单超过 %d 字节大小上限", maxReplayMetadataBytes,
+		)
+	}
+	var manifest replayManifest
+	if err := json.Unmarshal(manifestData, &manifest); err != nil {
+		return registrySnapshot{}, contracts.Errorf("回放清单无效：%v", err)
+	}
+	if manifest.SchemaVersion != replaySchemaVersion || manifest.Registry != "registry.yml" ||
+		manifest.RegistryCommit == "" || manifest.RegistryBlob == "" ||
+		manifest.RegistrySHA256 == "" ||
+		(manifest.RegistrySource != "baseline" && manifest.RegistrySource != "explicit") {
+		return registrySnapshot{}, contracts.Errorf("准入回放缺少可信注册表来源")
+	}
+	data, truncated, err := contracts.ReadRegularFile(
+		filepath.Join(replayDir, "registry.yml"), maxRegistryBytes,
+	)
+	if err != nil {
+		return registrySnapshot{}, contracts.Errorf("无法读取回放注册表：%v", err)
+	}
+	if truncated {
+		return registrySnapshot{}, contracts.Errorf(
+			"回放注册表超过 %d 字节大小上限", maxRegistryBytes,
+		)
+	}
+	if contracts.SHA256Bytes(data) != manifest.RegistrySHA256 {
+		return registrySnapshot{}, contracts.Errorf("回放注册表摘要与可信来源不一致")
+	}
+	config, err := parseRegistry(data)
+	if err != nil {
+		return registrySnapshot{}, err
+	}
+	return registrySnapshot{
+		Config: config, Data: data, Source: manifest.RegistrySource,
+		Ref: manifest.RegistryRef, Commit: manifest.RegistryCommit,
+		Blob: manifest.RegistryBlob, SHA256: manifest.RegistrySHA256,
+	}, nil
+}
+
 func workspaceFromReplay(replayDir string) (*agentruntime.CacheDirectoryLease, error) {
 	workspace, err := agentruntime.CreateCacheDirectory("gate-replay", "sandbox-")
 	if err != nil {
@@ -696,6 +747,7 @@ func workspaceFromRepo(
 	ctx context.Context,
 	repo, base, patch string,
 	input map[string]any,
+	registry registrySnapshot,
 ) (*agentruntime.CacheDirectoryLease, error) {
 	parent, err := agentruntime.CreateCacheDirectory("gate-replay", "snapshot-")
 	if err != nil {
@@ -703,7 +755,6 @@ func workspaceFromRepo(
 	}
 	defer parent.Close()
 	replayDir := filepath.Join(parent.Path, "replay")
-	registry := filepath.Join(repo, "gates", "registry.yml")
 	if err := saveReplay(ctx, repo, replayDir, base, patch, input, registry); err != nil {
 		return nil, err
 	}

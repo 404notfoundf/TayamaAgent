@@ -173,7 +173,7 @@ func runBacktestCase(name string, runNumber int, directory, mode, modelOutputs, 
 	if err := applyCaseChanges(repo, caseRoot); err != nil {
 		return fail(evaluation.AdapterOutcomeNotRun, err.Error())
 	}
-	first, err := admission(repo, "", "", advisorRequested, false)
+	first, err := admission(repo, "", "", "", advisorRequested, false)
 	if err != nil {
 		return fail(evaluation.AdapterOutcomeNotRun, err.Error())
 	}

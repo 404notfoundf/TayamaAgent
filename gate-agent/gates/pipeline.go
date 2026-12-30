@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -77,13 +78,89 @@ func notRun(record *agentruntime.Run, repo, mode, reason string) (map[string]any
 	return record.Finish(result, Card(result, rerun(repo, mode, nil)))
 }
 
-func preconditions(repo string) (Registry, error) {
+func requireGitRepo(repo string) error {
 	if _, ok, err := agentruntime.Toplevel(repo); err != nil {
-		return Registry{}, err
+		return err
 	} else if !ok {
-		return Registry{}, contracts.Errorf("业务仓不是 git 仓库")
+		return contracts.Errorf("业务仓不是 git 仓库")
 	}
-	return LoadRegistry(repo)
+	return nil
+}
+
+func resolveAdmissionRegistry(
+	repo, baseline, registryRef string,
+) (string, string, string, registrySnapshot, error) {
+	explicitBaseline := strings.TrimSpace(baseline) != ""
+	baselineName := strings.TrimSpace(baseline)
+	if baselineName == "" {
+		resolved, err := agentruntime.ResolveBaseline(repo, "")
+		if err != nil {
+			return "", "", "", registrySnapshot{}, err
+		}
+		baselineName = resolved
+	}
+	load := func(name string, explicit bool) (string, string, registrySnapshot, error) {
+		baselineRef, err := agentruntime.BaselineRef(repo, name, explicit)
+		if err != nil {
+			return "", "", registrySnapshot{}, err
+		}
+		baselineCommit, err := resolveCommit(repo, baselineRef)
+		if err != nil {
+			return "", "", registrySnapshot{}, err
+		}
+		target := strings.TrimSpace(registryRef)
+		source := "explicit"
+		if target == "" {
+			target = baselineCommit
+			source = "baseline"
+		}
+		registryCommit, err := resolveCommit(repo, target)
+		if err != nil {
+			return "", "", registrySnapshot{}, err
+		}
+		if err := registryCommitIsAncestor(repo, registryCommit, baselineCommit); err != nil {
+			return "", "", registrySnapshot{}, err
+		}
+		snapshot, err := loadRegistryAtCommit(repo, registryCommit, target, source)
+		if err != nil {
+			return "", "", registrySnapshot{}, err
+		}
+		if source == "baseline" {
+			snapshot.Ref = baselineRef
+		}
+		return baselineCommit, baselineRef, snapshot, nil
+	}
+	baselineCommit, baselineRef, snapshot, err := load(baselineName, explicitBaseline)
+	if err != nil {
+		return "", "", "", registrySnapshot{}, err
+	}
+	if !explicitBaseline && snapshot.Config.Baseline != "" &&
+		snapshot.Config.Baseline != baselineName {
+		baselineName = snapshot.Config.Baseline
+		baselineCommit, baselineRef, snapshot, err = load(baselineName, false)
+		if err != nil {
+			return "", "", "", registrySnapshot{}, err
+		}
+		if snapshot.Config.Baseline != "" && snapshot.Config.Baseline != baselineName {
+			return "", "", "", registrySnapshot{}, contracts.Errorf(
+				"可信注册表声明的 baseline 在基线提交间不一致",
+			)
+		}
+	}
+	base, err := agentruntime.MustGit(repo, "merge-base", baselineCommit, "HEAD")
+	if err != nil {
+		return "", "", "", registrySnapshot{}, contracts.Errorf(
+			"无法计算与 %s 的 merge-base", baselineRef,
+		)
+	}
+	return baselineName, baselineRef, strings.TrimSpace(base), snapshot, nil
+}
+
+func registrySourceValue(snapshot registrySnapshot) map[string]any {
+	return map[string]any{
+		"source": snapshot.Source, "ref": snapshot.Ref, "commit": snapshot.Commit,
+		"blob": snapshot.Blob, "sha256": snapshot.SHA256,
+	}
 }
 
 func previousHigh(repo, previous string) (previousInfo, []string) {
@@ -157,6 +234,13 @@ func finishAdmission(repo string, record agentruntime.RunRecord, extraWarnings [
 	files := contracts.StringSlice(area["files"])
 	branchStop := contracts.IntValue(area["behind"]) > 0 &&
 		contracts.String(area, "branch_policy") != "prompt"
+	registryBlocked := false
+	for _, result := range results {
+		if contracts.String(result, "gate_id") == "registry" &&
+			contracts.String(result, "status") == "BLOCKED" {
+			registryBlocked = true
+		}
+	}
 	status := ""
 	reason := any(nil)
 	if len(files) == 0 {
@@ -168,9 +252,16 @@ func finishAdmission(repo string, record agentruntime.RunRecord, extraWarnings [
 		}
 		status = OverallStatus(results, required, findings)
 		high := 0
+		blockedReasons := []string{}
 		for _, item := range findings {
 			if IsOpenHigh(item) {
 				high++
+			}
+		}
+		for _, item := range results {
+			if contracts.String(item, "status") == "BLOCKED" &&
+				contracts.String(item, "reason") != "" {
+				blockedReasons = append(blockedReasons, contracts.String(item, "reason"))
 			}
 		}
 		missing := contracts.StringSlice(plan["missing"])
@@ -180,7 +271,13 @@ func finishAdmission(repo string, record agentruntime.RunRecord, extraWarnings [
 		if status == "PASS" {
 			reason = "必需 Gate 全部完成，没有本次引入的 HIGH"
 		} else if status == "BLOCKED" {
-			reason = fmt.Sprintf("本次引入 %d 个 HIGH", high)
+			if high > 0 {
+				reason = fmt.Sprintf("本次引入 %d 个 HIGH", high)
+			} else if len(blockedReasons) > 0 {
+				reason = strings.Join(blockedReasons, "；")
+			} else {
+				reason = "本次存在阻断 Gate"
+			}
 		} else {
 			unfinished := []string{}
 			for _, result := range results {
@@ -196,7 +293,7 @@ func finishAdmission(repo string, record agentruntime.RunRecord, extraWarnings [
 			reason = strings.Join(unfinished, "；")
 		}
 	}
-	if branchStop {
+	if branchStop && !registryBlocked {
 		status = contracts.String(area, "status")
 		reason = area["reason"]
 	}
@@ -231,6 +328,13 @@ func finishAdmission(repo string, record agentruntime.RunRecord, extraWarnings [
 		scope[key] = area[key]
 	}
 	evidence := []string{"evidence/diff.patch"}
+	var registrySource any
+	if value, err := contracts.ReadObject(
+		filepath.Join(record.EvidencePath(), "registry-source.json"),
+	); err == nil {
+		registrySource = value
+		evidence = append(evidence, "evidence/registry-source.json")
+	}
 	var reviewQuality any
 	var advisor any
 	var harnessCalls any = []any{}
@@ -250,6 +354,9 @@ func finishAdmission(repo string, record agentruntime.RunRecord, extraWarnings [
 		"warnings": warnings, "human_action": action, "evidence_refs": evidence,
 		"compare": nil, "harness_calls": harnessCalls, "advisor": advisor,
 	}
+	if registrySource != nil {
+		result["registry"] = registrySource
+	}
 	if reviewQuality != nil {
 		result["review_quality"] = reviewQuality
 	}
@@ -263,38 +370,50 @@ func finishAdmission(repo string, record agentruntime.RunRecord, extraWarnings [
 }
 
 func Admission(repoRoot, baseline, previous string) (map[string]any, error) {
-	return admission(repoRoot, baseline, previous, false, true)
+	return admission(repoRoot, baseline, previous, "", false, true)
 }
 
 // AdmissionWithAdvisor records an explicit user request for a second opinion.
 func AdmissionWithAdvisor(repoRoot, baseline, previous string, requested bool) (map[string]any, error) {
-	return admission(repoRoot, baseline, previous, requested, true)
+	return admission(repoRoot, baseline, previous, "", requested, true)
+}
+
+// AdmissionWithRegistry binds admission to an explicit trusted registry commit.
+func AdmissionWithRegistry(
+	repoRoot, baseline, previous, registryRef string,
+	advisorRequested bool,
+) (map[string]any, error) {
+	return admission(repoRoot, baseline, previous, registryRef, advisorRequested, true)
 }
 
 func admission(
-	repoRoot, baseline, previous string,
+	repoRoot, baseline, previous, registryRef string,
 	advisorRequested, bindWorkflow bool,
 ) (map[string]any, error) {
 	extra := map[string]any{}
 	if advisorRequested {
 		extra["advisor_requested"] = true
 	}
+	if strings.TrimSpace(registryRef) != "" {
+		extra["registry_ref"] = strings.TrimSpace(registryRef)
+	}
 	record, repo, err := start(repoRoot, "admission", baseline, previous, extra, bindWorkflow)
 	if err != nil {
 		return nil, err
 	}
-	config, err := preconditions(repo)
+	if err := requireGitRepo(repo); err != nil {
+		_ = record.Trace("prepare", "NOT_RUN", agentruntime.TraceOptions{Detail: err.Error()})
+		return notRun(record, repo, "admission", err.Error())
+	}
+	resolvedBaseline, resolvedRef, base, trustedRegistry, err := resolveAdmissionRegistry(
+		repo, baseline, registryRef,
+	)
 	if err != nil {
 		_ = record.Trace("prepare", "NOT_RUN", agentruntime.TraceOptions{Detail: err.Error()})
 		return notRun(record, repo, "admission", err.Error())
 	}
+	config := trustedRegistry.Config
 	deadline := time.Now().Add(time.Duration(config.RunSeconds * float64(time.Second)))
-	baselineName := firstNonEmpty(baseline, config.Baseline)
-	resolvedBaseline, ref, base, err := MergeBase(repo, baselineName)
-	if err != nil {
-		_ = record.Trace("prepare", "NOT_RUN", agentruntime.TraceOptions{Detail: err.Error()})
-		return notRun(record, repo, "admission", err.Error())
-	}
 	input, err := record.Input()
 	if err != nil {
 		return nil, err
@@ -308,14 +427,22 @@ func admission(
 	replayDir := filepath.Join(record.Evidence, "replay")
 	replayCtx, replayCancel := context.WithDeadline(context.Background(), deadline)
 	var area map[string]any
+	var registryCandidateErr error
+	var registryCandidateMatches bool
 	_, err = captureStableWorkspace(repo, base, func(snapshot workspaceSnapshot) error {
 		var captureErr error
 		area, captureErr = runScopeFromBase(
-			repo, record, resolvedBaseline, ref, base,
+			repo, record, resolvedBaseline, resolvedRef, base,
 			snapshot.fingerprint, snapshot.head, config.BranchPolicy,
 		)
 		if captureErr != nil {
 			return captureErr
+		}
+		candidate, candidateErr := LoadRegistry(repo)
+		if candidateErr != nil {
+			registryCandidateErr = candidateErr
+		} else {
+			registryCandidateMatches = reflect.DeepEqual(config, candidate)
 		}
 		patch, truncated, captureErr := contracts.ReadRegularFile(
 			filepath.Join(record.Evidence, "diff.patch"), agentruntime.MaxGitOutputBytes,
@@ -328,7 +455,7 @@ func admission(
 		}
 		return saveReplay(
 			replayCtx, repo, replayDir, base, string(patch), input,
-			filepath.Join(repo, "gates", "registry.yml"),
+			trustedRegistry,
 		)
 	})
 	replayCancel()
@@ -346,6 +473,41 @@ func admission(
 		OutputRef: "evidence/replay/manifest.json",
 	}); err != nil {
 		return nil, err
+	}
+	registryEvidence := registrySourceValue(trustedRegistry)
+	registryEvidence["worktree_valid"] = registryCandidateErr == nil
+	registryEvidence["worktree_matches"] = registryCandidateMatches
+	if registryCandidateErr != nil {
+		registryEvidence["worktree_error"] = registryCandidateErr.Error()
+	}
+	if err := record.WriteJSONFile("evidence/registry-source.json", registryEvidence); err != nil {
+		return nil, err
+	}
+	if registryCandidateErr != nil || !registryCandidateMatches {
+		reason := "候选工作区注册表与可信基线语义不一致；修改门禁策略需先通过受保护基线变更"
+		if registryCandidateErr != nil {
+			reason = "候选工作区注册表无效：" + registryCandidateErr.Error()
+		}
+		registryResult := map[string]any{
+			"gate_id": "registry", "status": "BLOCKED", "reason": reason,
+			"warnings": []string{}, "evidence_refs": []string{
+				"evidence/replay/manifest.json", "evidence/registry-source.json",
+			},
+		}
+		if err := record.WriteJSONFile("evidence/gates/registry.json", registryResult); err != nil {
+			return nil, err
+		}
+		plan := map[string]any{
+			"selected": []string{"scope", "registry"}, "required": []string{"scope", "registry"},
+			"missing": []string{}, "warnings": []string{},
+		}
+		if err := record.WriteJSONFile("evidence/plan.json", plan); err != nil {
+			return nil, err
+		}
+		_ = record.Trace("gate:registry", "BLOCKED", agentruntime.TraceOptions{
+			OutputRef: "evidence/gates/registry.json", Detail: reason,
+		})
+		return finishAdmission(repo, record, nil)
 	}
 	configSelected := config.Select("admission")
 	if len(contracts.StringSlice(area["files"])) == 0 {
@@ -564,12 +726,10 @@ func ReleaseRun(
 	if err != nil {
 		return nil, err
 	}
-	config, err := preconditions(repo)
-	if err != nil {
+	if err := requireGitRepo(repo); err != nil {
 		_ = record.Trace("prepare", "NOT_RUN", agentruntime.TraceOptions{Detail: err.Error()})
 		return notRun(record, repo, "release", err.Error())
 	}
-	deadline := time.Now().Add(time.Duration(config.RunSeconds * float64(time.Second)))
 	latest, err := releaseAdmission(repo, admissionRunID)
 	if err != nil {
 		_ = record.Trace("prepare", "NOT_RUN", agentruntime.TraceOptions{Detail: err.Error()})
@@ -578,6 +738,27 @@ func ReleaseRun(
 	var latestIntegrityErr error
 	if latest != nil {
 		latestIntegrityErr = latest.VerifyIntegrity()
+	}
+	var latestRegistryErr error
+	var registry registrySnapshot
+	var fallbackBase string
+	if latest != nil && latestIntegrityErr == nil {
+		registry, latestRegistryErr = loadReplayRegistry(
+			filepath.Join(latest.Evidence, "replay"),
+		)
+	}
+	if latest == nil || latestIntegrityErr != nil || latestRegistryErr != nil {
+		_, _, fallbackBase, registry, err = resolveAdmissionRegistry(repo, "", "")
+		if err != nil {
+			_ = record.Trace("prepare", "NOT_RUN", agentruntime.TraceOptions{Detail: err.Error()})
+			return notRun(record, repo, "release", "无法载入可信基线注册表："+err.Error())
+		}
+	}
+	config := registry.Config
+	deadline := time.Now().Add(time.Duration(config.RunSeconds * float64(time.Second)))
+	registryEvidence := registrySourceValue(registry)
+	if err := record.WriteJSONFile("evidence/registry-source.json", registryEvidence); err != nil {
+		return nil, err
 	}
 	var area map[string]any
 	if latest != nil && latestIntegrityErr == nil {
@@ -590,6 +771,8 @@ func ReleaseRun(
 	base := ""
 	if area != nil {
 		base = contracts.String(area, "merge_base")
+	} else if fallbackBase != "" {
+		base = fallbackBase
 	} else {
 		_, _, base, err = MergeBase(repo, config.Baseline)
 		if err != nil {
@@ -614,6 +797,9 @@ func ReleaseRun(
 	} else if latestIntegrityErr != nil {
 		check("R1", "最近一次 admission", "NOT_RUN",
 			latest.RunID+" 证据完整性校验失败："+latestIntegrityErr.Error())
+	} else if latestRegistryErr != nil {
+		check("R1", "最近一次 admission", "NOT_RUN",
+			latest.RunID+" 缺少可信注册表证据："+latestRegistryErr.Error())
 	} else {
 		latestResult, _ := latest.Result()
 		if contracts.String(latestResult, "status") != "PASS" {
@@ -661,7 +847,7 @@ func ReleaseRun(
 					if err != nil {
 						return contracts.Errorf("无法读取运行输入：%v", err)
 					}
-					workspace, err = workspaceFromRepo(ctx, repo, base, patch, input)
+					workspace, err = workspaceFromRepo(ctx, repo, base, patch, input, registry)
 					return err
 				})
 				return workspace, err
@@ -771,7 +957,7 @@ func ReleaseRun(
 		"NEEDS_HUMAN": "signoff", "BLOCKED": "fix_and_rerun",
 		"NOT_RUN": "fix_setup_and_rerun", "PARTIAL": "run_harness_quality",
 	}
-	evidence := []string{}
+	evidence := []string{"evidence/registry-source.json"}
 	for _, result := range results {
 		evidence = append(evidence, contracts.StringSlice(result["evidence_refs"])...)
 	}
@@ -788,19 +974,10 @@ func ReleaseRun(
 		"run_id": record.RunID, "mode": "release", "status": status, "reason": reason,
 		"checks": items, "gates": gateSummary(results), "findings": MergeFindings(results),
 		"warnings": []string{}, "admission_run_id": nil, "human_action": actionMap[status],
-		"evidence_refs": evidence, "harness_calls": harnessCalls,
+		"evidence_refs": evidence, "harness_calls": harnessCalls, "registry": registryEvidence,
 	}
 	if latest != nil {
 		result["admission_run_id"] = latest.RunID
 	}
 	return record.Finish(result, Card(result, rerun(repo, "release", nil)))
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if value != "" {
-			return value
-		}
-	}
-	return ""
 }

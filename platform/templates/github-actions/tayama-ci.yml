@@ -42,7 +42,8 @@ jobs:
           repo-root: .
           task: ${{ github.event.pull_request.title }}
           reference: ${{ github.event.pull_request.number }}
-          baseline: origin/${{ github.event.pull_request.base.ref }}
+          baseline: ${{ github.event.pull_request.base.sha }}
+          registry-ref: ${{ github.event.pull_request.base.sha }}
           timeout-seconds: 900
           artifact-name: tayama-admission-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: ${{ vars.TAYAMA_ARTIFACT_RETENTION_DAYS || '30' }}
