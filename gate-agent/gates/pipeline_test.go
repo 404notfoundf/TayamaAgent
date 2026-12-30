@@ -14,6 +14,7 @@ import (
 	"tayamaagent.local/gate-agent/internal/testutil"
 	contracts "tayamaagent.local/platform/contracts"
 	evaluation "tayamaagent.local/platform/evaluation"
+	"tayamaagent.local/platform/harness"
 	agentruntime "tayamaagent.local/platform/runtime"
 )
 
@@ -210,11 +211,84 @@ func (fixture *gateFixture) submit(run map[string]any, review map[string]any) ma
 	if _, exists := review["harness_calls"]; !exists {
 		review["harness_calls"] = expertReviewHarness()
 	}
+	prepareGatePrimaryHarness(fixture.t, fixture.repo, contracts.String(run, "run_id"), review)
 	result, err := SubmitReview(contracts.String(run, "run_id"), review, fixture.repo)
 	if err != nil {
 		fixture.t.Fatal(err)
 	}
 	return result
+}
+
+func prepareGatePrimaryHarness(
+	t *testing.T,
+	repo, runID string,
+	review map[string]any,
+) {
+	t.Helper()
+	calls := contracts.Objects(review["harness_calls"])
+	if len(calls) == 0 {
+		return
+	}
+	record, err := agentruntime.OpenRun(repo, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger := harness.PlatformHarnessLedger{
+		SchemaVersion: 1,
+		Calls:         []harness.PlatformHarnessExecutionRecord{},
+	}
+	for _, call := range calls {
+		if contracts.String(call, "role") == "advisor" {
+			continue
+		}
+		name := contracts.String(call, "name")
+		entry := harness.PlatformHarnessExecutionRecord{
+			PlatformGenerated: true, Role: "primary", Name: name,
+			Version: contracts.String(call, "version"), Outcome: "ok",
+			DurationMS: 10, Adapter: "gate-test-tool",
+			Artifact: contracts.String(call, "artifact"),
+		}
+		if entry.Version == "" {
+			entry.Version = fixtureHarnessVersion(name)
+		}
+		ref := evaluation.HarnessArtifactRef(name, "response.json")
+		if err := record.WriteJSONFile(ref, map[string]any{
+			"conclusion": map[string]any{"artifact": entry.Artifact},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		digest, err := contracts.FileSHA256(
+			filepath.Join(record.Path, filepath.FromSlash(ref)),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry.ResponseRef = ref
+		entry.ResponseSHA256 = digest
+		entry.Model = map[string]any{
+			"provider": "test", "name": "gate-primary-harness", "version": "1",
+			"parameters": map[string]any{},
+		}
+		entry.Cost = map[string]any{"amount": 0.01, "currency": "USD", "known": true}
+		ledger.Calls = append(ledger.Calls, entry)
+	}
+	if len(ledger.Calls) == 0 {
+		return
+	}
+	if err := harness.SavePlatformHarness(record, &ledger); err != nil {
+		t.Fatal(err)
+	}
+	recorded := make([]any, 0, len(calls))
+	index := 0
+	for _, call := range calls {
+		if contracts.String(call, "role") == "advisor" {
+			recorded = append(recorded, call)
+			continue
+		}
+		recorded = append(recorded, ledger.Calls[index].Call())
+		index++
+	}
+	review["harness_calls"] = recorded
 }
 
 func (fixture *gateFixture) release(signer string) map[string]any {
@@ -245,6 +319,114 @@ func TestReleaseRunRejectsWrongExplicitAdmission(t *testing.T) {
 		result["admission_run_id"] != nil ||
 		!strings.Contains(contracts.String(result, "reason"), "20990101-000000-gate-01") {
 		t.Fatalf("准出没有绑定显式准入运行：%v", result)
+	}
+}
+
+func TestAdmissionKeepsMeasuredModelCostAndAdapterEvidence(t *testing.T) {
+	fixture := newGateFixture(t)
+	fixture.goodChange()
+	first := fixture.admission("")
+	record, err := agentruntime.OpenRun(fixture.repo, contracts.String(first, "run_id"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = record.Update(func(update *agentruntime.RunUpdate) error {
+		for _, name := range []string{"response.json", "cursor-telemetry.json"} {
+			if err := update.WriteJSONFile("evidence/adapter/"+name, map[string]any{}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cost := map[string]any{
+		"amount": 0.25, "currency": "USD", "known": true,
+		"source": "cursor-cli-stream-json",
+	}
+	review := cleanReview(map[string]any{
+		"model": map[string]any{
+			"provider": "cursor", "name": "gpt-test", "version": "2026-12-30",
+			"parameters": map[string]any{},
+		},
+		"cost": cost,
+	})
+	prepareGatePrimaryHarness(t, fixture.repo, contracts.String(first, "run_id"), review)
+	final, err := SubmitReview(contracts.String(first, "run_id"), review, fixture.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model, _ := final["model"].(map[string]any)
+	if contracts.String(model, "version") != "2026-12-30" {
+		t.Fatalf("准入结果缺少平台遥测模型：%v", final)
+	}
+	savedCost, _ := final["cost"].(map[string]any)
+	if contracts.String(savedCost, "source") != "cursor-cli-stream-json" {
+		t.Fatalf("准入结果缺少实测成本：%v", final)
+	}
+	refs := contracts.StringSlice(final["evidence_refs"])
+	for _, ref := range []string{
+		"evidence/adapter/response.json",
+		"evidence/adapter/cursor-telemetry.json",
+	} {
+		if !containString(refs, ref) {
+			t.Fatalf("准入结果缺少适配器证据 %s：%v", ref, refs)
+		}
+	}
+}
+
+func TestAdmissionActionsRunIDBindsAdmissionAndReview(t *testing.T) {
+	fixture := newGateFixture(t)
+	t.Setenv("TAYAMA_ADMISSION_ACTIONS_RUN_ID", "123456789")
+	fixture.goodChange()
+	first := fixture.admission("")
+	if contracts.String(first, "admission_actions_run_id") != "123456789" {
+		t.Fatalf("准入结果没有绑定原始 Actions admission run ID：%v", first)
+	}
+
+	t.Setenv("TAYAMA_ADMISSION_ACTIONS_RUN_ID", "987654321")
+	if _, err := SubmitReview(
+		contracts.String(first, "run_id"), cleanReview(nil), fixture.repo,
+	); err == nil || !strings.Contains(err.Error(), "Actions admission run ID") {
+		t.Fatalf("错配的原始 Actions admission run ID 未被拒绝：%v", err)
+	}
+
+	t.Setenv("TAYAMA_ADMISSION_ACTIONS_RUN_ID", "123456789")
+	final := fixture.submit(first, cleanReview(nil))
+	if contracts.String(final, "admission_actions_run_id") != "123456789" {
+		t.Fatalf("最终审查结果丢失原始 Actions admission run ID：%v", final)
+	}
+
+	t.Setenv("TAYAMA_ADMISSION_ACTIONS_RUN_ID", "987654321")
+	mismatched, err := ReleaseRun(
+		fixture.repo,
+		contracts.String(final, "run_id"),
+		"reviewer",
+		releaseHarnessSubmission(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if contracts.String(mismatched, "status") != "NOT_RUN" ||
+		!strings.Contains(contracts.String(mismatched, "reason"), "Actions admission run ID") {
+		t.Fatalf("准出没有拒绝错配的原始 Actions admission run ID：%v", mismatched)
+	}
+
+	t.Setenv("TAYAMA_ADMISSION_ACTIONS_RUN_ID", "123456789")
+	released, err := ReleaseRun(
+		fixture.repo,
+		contracts.String(final, "run_id"),
+		"reviewer",
+		releaseHarnessSubmission(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if contracts.String(released, "status") != "PASS" ||
+		contracts.String(released, "admission_run_id") != contracts.String(final, "run_id") ||
+		contracts.String(released, "admission_actions_run_id") != "123456789" {
+		t.Fatalf("准出结果没有保留原始准入与 Actions run ID 绑定：%v", released)
 	}
 }
 
@@ -306,6 +488,59 @@ func advisorReview(t *testing.T, trigger, outcome, errorText string, duration in
 	return review
 }
 
+func recordAdvisorReview(
+	t *testing.T,
+	fixture *gateFixture,
+	run map[string]any,
+	review map[string]any,
+) map[string]any {
+	t.Helper()
+	calls := contracts.Objects(review["harness_calls"])
+	for index, call := range calls {
+		if contracts.String(call, "role") != "advisor" {
+			continue
+		}
+		record, err := agentruntime.OpenRun(fixture.repo, contracts.String(run, "run_id"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ledger := harness.AdvisorExecutionRecord{
+			PlatformGenerated: true, Role: "advisor",
+			Name: contracts.String(call, "name"), Version: contracts.String(call, "version"),
+			Trigger: contracts.String(call, "trigger"), Outcome: contracts.String(call, "outcome"),
+			DurationMS: int64(contracts.IntValue(call["duration_ms"])),
+			ErrorText:  contracts.String(call, "error"), Adapter: "gate-test-tool",
+		}
+		if ledger.Outcome == "ok" {
+			if err := record.WriteJSONFile(
+				"evidence/advisor/response.json",
+				map[string]any{"conclusion": map[string]any{"summary": "second opinion"}},
+			); err != nil {
+				t.Fatal(err)
+			}
+			digest, err := contracts.FileSHA256(
+				filepath.Join(record.Evidence, "advisor", "response.json"),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ledger.ResponseRef = evaluation.AdvisorArtifactRef("response.json")
+			ledger.ResponseSHA256 = digest
+			ledger.Model = map[string]any{
+				"provider": "test", "name": "advisor", "version": "1",
+				"parameters": map[string]any{},
+			}
+			ledger.Cost = map[string]any{"amount": 0.1, "currency": "USD", "known": true}
+		}
+		if err := harness.SavePlatformAdvisor(record, ledger); err != nil {
+			t.Fatal(err)
+		}
+		calls[index] = ledger.Call(contracts.String(call, "artifact"))
+	}
+	review["harness_calls"] = calls
+	return review
+}
+
 func gateStatus(result map[string]any, name string) string {
 	for _, item := range contracts.Objects(result["gates"]) {
 		if contracts.String(item, "id") == name {
@@ -357,8 +592,15 @@ func TestGateAcceptance(t *testing.T) {
 		}
 		start := make(chan struct{})
 		results := make(chan reviewResult, 2)
-		for index := 0; index < 2; index++ {
-			submission := review()
+		submissions := make([]map[string]any, 2)
+		for index := range submissions {
+			submissions[index] = review()
+			prepareGatePrimaryHarness(
+				t, fixture.repo, contracts.String(first, "run_id"), submissions[index],
+			)
+		}
+		for index := range submissions {
+			submission := submissions[index]
 			go func(submission map[string]any) {
 				<-start
 				value, err := SubmitReview(contracts.String(first, "run_id"), submission, fixture.repo)
@@ -875,14 +1117,20 @@ diff --git a/src/other.py b/src/other.py
 		fixture.goodChange()
 		first := fixture.admission("")
 		fixture.badChange()
-		if _, err := SubmitReview(contracts.String(first, "run_id"), cleanReview(nil), fixture.repo); err == nil {
+		stale := cleanReview(nil)
+		prepareGatePrimaryHarness(t, fixture.repo, contracts.String(first, "run_id"), stale)
+		if _, err := SubmitReview(contracts.String(first, "run_id"), stale, fixture.repo); err == nil {
 			t.Fatal("代码变化后旧证据应被拒绝")
 		}
 		fixture.goodChange()
-		if _, err := SubmitReview(contracts.String(first, "run_id"), cleanReview(nil), fixture.repo); err != nil {
+		valid := cleanReview(nil)
+		prepareGatePrimaryHarness(t, fixture.repo, contracts.String(first, "run_id"), valid)
+		if _, err := SubmitReview(contracts.String(first, "run_id"), valid, fixture.repo); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := SubmitReview(contracts.String(first, "run_id"), cleanReview(nil), fixture.repo); err == nil {
+		repeated := cleanReview(nil)
+		prepareGatePrimaryHarness(t, fixture.repo, contracts.String(first, "run_id"), repeated)
+		if _, err := SubmitReview(contracts.String(first, "run_id"), repeated, fixture.repo); err == nil {
 			t.Fatal("重复提交应被拒绝")
 		}
 	})
@@ -996,9 +1244,8 @@ func TestAdvisorGateTriggersAndPreservesVerdict(t *testing.T) {
 		fixture := newGateFixture(t)
 		fixture.goodChange()
 		first := fixture.admission("")
-		final := fixture.submit(first, advisorReview(
-			t, "money", "ok", "", 1250,
-		))
+		review := recordAdvisorReview(t, fixture, first, advisorReview(t, "money", "ok", "", 1250))
+		final := fixture.submit(first, review)
 		if resultStatus(final) != "PASS" {
 			t.Fatalf("Advisor 不应自动改判：%v", final)
 		}
@@ -1017,9 +1264,10 @@ func TestAdvisorGateTriggersAndPreservesVerdict(t *testing.T) {
 		fixture := newGateFixture(t)
 		fixture.goodChange()
 		first := fixture.admission("")
-		final := fixture.submit(first, advisorReview(
+		review := recordAdvisorReview(t, fixture, first, advisorReview(
 			t, "money", "timeout", "第二意见超时", 5000,
 		))
+		final := fixture.submit(first, review)
 		if resultStatus(final) != "PASS" {
 			t.Fatalf("Advisor 超时不能改变原门禁状态：%v", final)
 		}
@@ -1047,9 +1295,10 @@ func TestAdvisorGateTriggersAndPreservesVerdict(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		final := fixture.submit(first, advisorReview(
+		review := recordAdvisorReview(t, fixture, first, advisorReview(
 			t, "user_requested", "ok", "", 900,
 		))
+		final := fixture.submit(first, review)
 		advisor, _ := contracts.Object(final["advisor"])
 		if contracts.String(advisor, "status") != "completed" ||
 			!strings.Contains(strings.Join(contracts.StringSlice(advisor["triggers"]), ","), "user_requested") {
@@ -1112,7 +1361,7 @@ func TestGateCases(t *testing.T) {
 		t.Fatalf("固定结论不能算真实 Agent 质量回测：%+v", report)
 	}
 	if report.Advisor == nil || report.Advisor.ObservedRuns < 1 ||
-		report.Advisor.CompletedRuns < 1 {
-		t.Fatalf("门禁 Case 回测未保留 Advisor 统计：%+v", report.Advisor)
+		report.Advisor.PendingRuns < 1 || report.Advisor.CompletedRuns != 0 {
+		t.Fatalf("离线自报 Advisor 不能冒充平台完成：%+v", report.Advisor)
 	}
 }

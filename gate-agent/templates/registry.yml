@@ -9,6 +9,7 @@ timeouts:
   run_seconds: 600
 commands:
   # 可选：在隔离副本中准备未纳入 Git 的依赖；失败时脚本 Gate 为 NOT_RUN
+  # 离线缓存由 TAYAMA_DEPENDENCY_CACHE_DIR 指定，仅以只读方式提供给 prepare
   prepare: ""
   lint: "python -m ruff check ."
   test: "python -m pytest"
@@ -33,3 +34,12 @@ gates:
     modes: [release]
     runner: human
     required: true
+  # 可选：自定义脚本 Gate，内置五个 ID 保留且不能被覆盖。
+  # 自定义 command 必须直接声明，不能借用 commands.<id>。
+  # - id: type-check
+  #   modes: [admission, release]
+  #   runner: script
+  #   required: true
+  #   areas: [code, tests] # any、code、tests、docs；省略时为 any
+  #   timeout_seconds: 120  # 省略时使用 timeouts.gate_seconds，且不得超过 run_seconds
+  #   command: "npm run typecheck"

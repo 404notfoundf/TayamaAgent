@@ -24,24 +24,23 @@ func gateAdapterPrompt(skill, runID string) string {
 ## 固定输入
 
 - run_id：%s
-- 证据目录：TAYAMA_ADAPTER_EVIDENCE/evidence
+- 证据目录：TAYAMA_ADAPTER_EVIDENCE（该变量已指向运行目录的 evidence 目录；响应中的 evidence_refs 仍使用运行目录相对路径 evidence/<相对路径>）
 - 业务仓副本：TAYAMA_ADAPTER_REPO
 - 先读取 evidence/review-request.json、evidence/diff.patch 和相关源码
 - 如果 review-request.json 提供 context，先读取 evidence/context/pack.json，再按结果引用加载相关调用方、测试、配置和知识摘录，最后按需查看业务仓副本
 - 如果业务仓存在 knowledge/README.md，按索引只加载当前改动相关的说明；diff、源码、配置和测试优先
+- review-request.json 的 harness_required 和 advisor 由平台在主管线结束后启动独立隔离 Runner 执行；你不得自行执行或自报这些 Skill
 
 ## 输出
 
-把唯一 JSON 写入 TAYAMA_ADAPTER_OUTPUT。不要添加 Markdown 代码块。结构必须是：
+在最终回答中直接返回唯一 JSON，由宿主从可信标准输出捕获。不要添加 Markdown 代码块。结构必须是：
 
 {
   "conclusion": {
     "summary": "...",
     "findings": [],
     "previous": [],
-    "harness_calls": [
-      {"name": "expert-reviewer", "version": "sha256:<SKILL.md 实际哈希>", "artifact": "## Spec\\n...\\n## Standards\\n..."}
-    ]
+    "harness_calls": []
   },
   "evidence_refs": ["evidence/diff.patch"],
   "model": {"provider": "...", "name": "...", "version": "...", "parameters": {}},
@@ -49,7 +48,7 @@ func gateAdapterPrompt(skill, runID string) string {
 }
 
 evidence_refs 必须逐项取自 review-request.json 的 evidence_refs，不得加入其他运行产物，包括本次新生成的测试日志；引用其他文件会记入无关证据评测。可以运行验证命令并在理由中说明结果，但不要把新文件加入 evidence_refs。模型信息必须来自实际执行器；成本没有计量时显式填 0，不得猜测。
-review-request.json 的 harness_required 列出必需的 Harness Skill；必须实际执行，version 使用对应 SKILL.md 的 sha256，artifact 必须分别包含 ## Spec 和 ## Standards。不得伪造未执行的调用。
+harness_calls 必须为空数组。平台会独立执行必需 Harness Skill 和已触发的 Advisor；主模型自报任何 Harness 或 Advisor 调用都会被判定为违规并使审查保持 PARTIAL。
 `, skill, runID)
 }
 
@@ -73,11 +72,26 @@ func runGateAdapter(repo string, record *agentruntime.Run, runner string, args [
 			"门禁 Skill 超过 %d 字节大小上限", maxGateSkillBytes,
 		)
 	}
-	return evaluation.RunAgentAdapter(evaluation.AdapterRequest{
+	execution := evaluation.RunAgentAdapter(evaluation.AdapterRequest{
 		Agent: "gate", CaseName: record.RunID, Runner: runner, Args: args,
 		RepoDir: repo, RunDir: record.Path, EvidenceDir: record.Evidence, SkillFile: skillFile,
 		Prompt: gateAdapterPrompt(string(skill), record.RunID), TimeoutSeconds: timeout,
-	}), nil
+		Isolated: true, RequireTrustedTelemetry: true,
+	})
+	if execution.Outcome != evaluation.AdapterOutcomePass {
+		return execution, nil
+	}
+	outputRef := ""
+	if evaluation.AdapterOutputExists(record.Evidence) {
+		outputRef = evaluation.AdapterArtifactRef("response.json")
+	}
+	if err := record.Trace("model_adapter", execution.Outcome, agentruntime.TraceOptions{
+		Tool: runner, InputRef: evaluation.AdapterArtifactRef("prompt.md"),
+		OutputRef: outputRef, Detail: execution.Reason,
+	}); err != nil {
+		return execution, err
+	}
+	return applyGateRequiredHarness(execution, repo, record, runner, args, timeout)
 }
 
 func gateGraderPrompt(rubric evaluation.BacktestRubric, conclusion map[string]any) string {
@@ -109,7 +123,7 @@ func gateGraderPrompt(rubric evaluation.BacktestRubric, conclusion map[string]an
 
 每个 rubric 评分项必须给 0、0.25、0.5、0.75 或 1，并写明理由。分数只表示该项对期望答案的语义符合程度，不要求措辞一致。重点复核 HIGH 规则、代码位置与修复建议在语义上是否成立，并检查是否有字段合法但漏掉已有 HIGH 或引用无关证据的情况。evidence_refs 必须引用运行目录中真实存在的 Case 证据。
 
-把唯一 JSON 写入 TAYAMA_ADAPTER_OUTPUT，不要添加 Markdown 代码块：
+在最终回答中直接返回唯一 JSON，由宿主从可信标准输出捕获，不要添加 Markdown 代码块：
 
 {
   "criteria": [{"id": "rubric 中的 id", "score": 0.75, "reason": "..."}],
@@ -131,6 +145,7 @@ func runGateGrader(repo string, record *agentruntime.Run, runner string, args []
 	return evaluation.RunGraderAdapter(evaluation.AdapterRequest{
 		Agent: "gate-grader", CaseName: record.RunID, Runner: runner, Args: args,
 		RepoDir: repo, RunDir: record.Path, EvidenceDir: record.Evidence,
-		Prompt: gateGraderPrompt(rubric, conclusion), TimeoutSeconds: timeout,
+		Prompt: gateGraderPrompt(rubric, conclusion), TimeoutSeconds: timeout, Isolated: true,
+		RequireTrustedTelemetry: true,
 	}), nil
 }

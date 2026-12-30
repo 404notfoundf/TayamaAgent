@@ -7,6 +7,8 @@ description: Runs admission or release checks on the current business repository
 
 准入和准出只读业务仓，`tayama-gate` 是在 `gate-agent/` 构建的 Go 可执行文件，应已加入 `PATH`。下文 `<repo>` 指业务仓根目录。分支同步必须等用户明确确认后执行 `sync-branch`。
 
+当平台提示词声明你在隔离 Adapter 中运行，并要求把唯一 JSON 写入 `TAYAMA_ADAPTER_OUTPUT` 时，只按该提示词完成主审查，不执行本文件下面的 CLI 编排，也不得自行执行、加载或自报 Harness Skill 与 Advisor。
+
 ## 准入（跑门禁 / 能不能提测）
 
 1. 运行 `tayama-gate admission --repo-root "<repo>"`。复跑时加 `--prev-run-id <上次 run_id>`。
@@ -15,15 +17,15 @@ description: Runs admission or release checks on the current business repository
    - `sync_branch`：当前分支落后；把差异和同步策略告诉用户，等用户明确确认后再执行 `tayama-gate sync-branch --repo-root "<repo>" --strategy merge|rebase`，随后重新准入。不得自行同步或改写分支。
    - `fix_setup_and_rerun`：工具或配置没跑成，把原因告诉用户并停止。
    - 状态为 `SKIPPED`：没有增量，直接告诉用户。
-3. 读 `runs/<run_id>/evidence/review-request.json` 和 `diff.patch`，再读相关源码、配置和测试。如果业务仓存在 `knowledge/README.md`，按索引读取与本次改动相关的模块或专题页。源码、diff、配置和测试优先于说明文档；发现知识可能过期时在结论中说明，不要在门禁执行中直接改写知识。若 `harness_required` 包含 `expert-reviewer`，实际加载并执行该 Skill，分别完成 Spec 轴和 Standards 轴检查。业务仓没有 `.harness/changes/` 时，使用本次请求、diff、需求上下文、现有测试和 `AGENTS.md` 作为规格来源，不要复制整套 Harness 目录。
-4. 把结论写到 `runs/<run_id>/evidence/review-draft.json`，其中 `harness_calls` 保存实际调用名称、版本和双轴产物，然后运行：
-   `tayama-gate review --repo-root "<repo>" --run-id <run_id> --file <结论文件>`
+3. 读 `runs/<run_id>/evidence/review-request.json` 和 `diff.patch`，再读相关源码、配置和测试。如果业务仓存在 `knowledge/README.md`，按索引读取与本次改动相关的模块或专题页。源码、diff、配置和测试优先于说明文档；发现知识可能过期时在结论中说明，不要在门禁执行中直接改写知识。主审查只负责 findings、summary 和证据引用；`harness_required` 中的 `expert-reviewer` 由平台在主管线结束后启动独立隔离 Runner 执行。业务仓没有 `.harness/changes/` 时，使用本次请求、diff、需求上下文、现有测试和 `AGENTS.md` 作为规格来源，不要复制整套 Harness 目录。
+4. 通过正式入口运行隔离主审查，由平台随后执行必需 Harness、按需 Advisor 并提交原运行：
+   `tayama-gate review-agent --repo-root "<repo>" --run-id <run_id> --runner <Agent执行器> [--runner-arg <参数>] [--json]`
 5. 返回 `PARTIAL` 时，按原因补全后重新提交。不得为了通过校验而删掉真实问题。
 6. 把 `card.md` 的内容告诉用户。
 
 ### 按需 Advisor
 
-读取 `evidence/review-request.json` 中的 `advisor.allowed` 与 `advisor.triggers`。触发列表非空时，实际加载并执行适用且允许的 `arch-review` 或 `security-audit`，并在 `harness_calls` 追加一次独立第二意见。成功调用填写 `role=advisor`、命中的 `trigger`、`version`、`artifact`、`outcome=ok` 和实际 `duration_ms`；超时或失败分别填写 `timeout` 或 `failed`、实际 `duration_ms` 与脱敏后的 `error`。触发列表为空时不得调用 Advisor。Advisor 只影响人工判断，不得据此自动修改本次 findings 或门禁结论。
+`evidence/review-request.json` 中的 `advisor.allowed` 与 `advisor.triggers` 触发列表非空时，平台会在主审查后启动独立隔离 Runner 执行适用的 `arch-review` 或 `security-audit`，并把结果写入平台 Advisor 账本。主模型只填写空的 `harness_calls`，不得自行执行或声明 Advisor。Advisor 只影响人工判断，不得据此自动修改本次 findings 或门禁结论。
 
 ### HIGH 只用于
 
@@ -61,13 +63,7 @@ description: Runs admission or release checks on the current business repository
   "previous": [
     {"id": "review-1", "status": "closed", "evidence": "src/price.py:42 已除以 100"}
   ],
-  "harness_calls": [
-    {
-      "name": "expert-reviewer",
-      "version": "sha256:<实际 SKILL.md 哈希>",
-      "artifact": "## Spec\n核对需求、契约和测试期望\n## Standards\n核对实现、边界、错误处理和可复验性"
-    }
-  ],
+  "harness_calls": [],
   "model": {
     "provider": "实际提供方，未知写 unrecorded",
     "name": "实际模型名称，未知写 unrecorded",
@@ -84,9 +80,7 @@ description: Runs admission or release checks on the current business repository
 - `previous_high` 中来自 review 的每一条都要在 `previous` 里给出 `closed` 或 `remaining`。仍存在的，在 `findings` 中写上对应 `prev_id`。
 - 模型信息按实际执行环境填写；无法取得时写 `unrecorded`，不得编造。
 
-`harness_calls` 中的 `version` 填写实际 Harness `SKILL.md` 内容的 SHA-256，格式为 `sha256:<64 位小写十六进制>`。代码审查的 `expert-reviewer` 产物必须分别包含 `## Spec` 和 `## Standards` 标题；缺少任一轴会保持 `PARTIAL`。程序会脱敏后保存产物、引用和哈希，并写入 Trace。
-
-`review-request.json` 的 `harness_required` 为空时可以不调用 Harness Skill；提交空列表 `[]` 或省略该字段都可以。
+主模型提交的 `harness_calls` 必须为空数组。平台独立执行 `expert-reviewer` 后生成调用及双轴产物；缺少 `## Spec` 或 `## Standards`、执行失败、摘要不匹配或账本被篡改都会保持 `PARTIAL`。主模型自行填写 `harness_calls` 会被转入 `model_harness_calls` 并拒绝，不能用脚本哈希冒充平台执行。
 
 ## 准出（能不能放行）
 

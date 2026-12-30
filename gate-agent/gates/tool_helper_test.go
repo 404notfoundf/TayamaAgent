@@ -2,6 +2,7 @@ package gate
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -29,12 +30,37 @@ func TestGateToolHelper(t *testing.T) {
 		if len(arguments) != 4 {
 			fail()
 		}
-		prompt, err := io.ReadAll(os.Stdin)
+		if _, present := os.LookupEnv("TAYAMA_ADAPTER_OUTPUT"); present {
+			fail()
+		}
+		var prompt []byte
+		var err error
+		if promptPath := os.Getenv("TAYAMA_ADAPTER_PROMPT"); promptPath != "" {
+			prompt, err = os.ReadFile(promptPath)
+		} else {
+			prompt, err = io.ReadAll(os.Stdin)
+		}
 		if err != nil {
 			fail()
 		}
+		if strings.Contains(string(prompt), "平台 Harness Skill 独立执行") {
+			body := []byte(`{
+  "conclusion": {
+    "summary": "平台独立核对完成",
+    "artifact": "## Spec\n百分比字段按 0-100 语义换算。\n## Standards\n实现必须除以 100 且保留现有测试约束。"
+  },
+  "evidence_refs": ["evidence/diff.patch"],
+  "model": {"provider": "test", "name": "gate-primary-harness", "version": "1", "parameters": {}},
+  "cost": {"amount": 0.05, "currency": "USD", "source": "cursor-cli-stream-json"}
+}`)
+			if writeCursorAdapterFixture(os.Getenv("TAYAMA_ADAPTER_OUTPUT"), body) != nil {
+				fail()
+			}
+			os.Exit(0)
+		}
 		grader := strings.Contains(string(prompt), "门禁结论质量评分器")
-		if !grader && !strings.Contains(string(prompt), arguments[3]) {
+		advisor := strings.Contains(string(prompt), "门禁 Agent 独立 Advisor")
+		if !grader && !advisor && !strings.Contains(string(prompt), arguments[3]) {
 			fail()
 		}
 		encoded := arguments[1]
@@ -42,9 +68,10 @@ func TestGateToolHelper(t *testing.T) {
 			encoded = arguments[2]
 		}
 		body, err := base64.StdEncoding.DecodeString(encoded)
-		if err != nil || os.WriteFile(os.Getenv("TAYAMA_ADAPTER_OUTPUT"), body, 0o644) != nil {
+		if err != nil || writeCursorAdapterFixture(os.Getenv("TAYAMA_ADAPTER_OUTPUT"), body) != nil {
 			fail()
 		}
+		os.Exit(0)
 	case "python":
 		if len(arguments) < 2 {
 			fail()
@@ -115,6 +142,60 @@ func TestGateToolHelper(t *testing.T) {
 			fail()
 		}
 		os.Exit(7)
+	case "cache-env":
+		if len(arguments) != 1 {
+			fail()
+		}
+		for _, name := range []string{
+			"NPM_CONFIG_CACHE", "PIP_CACHE_DIR", "UV_CACHE_DIR",
+			"MAVEN_OPTS", "GRADLE_USER_HOME", "GRADLE_RO_DEP_CACHE",
+		} {
+			fmt.Printf("%s=%s\n", name, os.Getenv(name))
+		}
+		if _, present := os.LookupEnv("TAYAMA_DEPENDENCY_CACHE_DIR"); present {
+			fmt.Println("configuration-leaked")
+			fail()
+		}
+		gradleCache := os.Getenv("GRADLE_RO_DEP_CACHE")
+		if gradleCache == "" {
+			fail()
+		}
+		data, err := os.ReadFile(filepath.Join(gradleCache, "marker.txt"))
+		if err != nil {
+			fail()
+		}
+		fmt.Printf("gradle-marker=%s\n", strings.TrimSpace(string(data)))
+		gradleWritable := os.WriteFile(filepath.Join(gradleCache, "write-probe"), []byte("x"), 0o644) == nil
+		fmt.Printf("gradle-cache-writable=%t\n", gradleWritable)
+		if gradleWritable {
+			fmt.Println("cache-was-writable")
+			fail()
+		}
+		decoy, err := os.ReadFile(filepath.Join(filepath.Dir(gradleCache), "decoy.txt"))
+		if err == nil {
+			fmt.Printf("cache-root-decoy-visible=%s\n", strings.TrimSpace(string(decoy)))
+			fail()
+		}
+		fmt.Println("cache-root-decoy=blocked")
+		npmCache := os.Getenv("NPM_CONFIG_CACHE")
+		npmMarker, err := os.ReadFile(filepath.Join(npmCache, "marker.txt"))
+		if err != nil {
+			fail()
+		}
+		fmt.Printf("npm-marker=%s\n", strings.TrimSpace(string(npmMarker)))
+		writable := os.WriteFile(filepath.Join(npmCache, "write-probe"), []byte("x"), 0o644) == nil
+		fmt.Printf("npm-cache-writable=%t\n", writable)
+		if !writable {
+			fail()
+		}
+		gradleHome := os.Getenv("GRADLE_USER_HOME")
+		if err := os.MkdirAll(gradleHome, 0o755); err != nil {
+			fail()
+		}
+		if err := os.WriteFile(filepath.Join(gradleHome, "write-probe"), []byte("x"), 0o644); err != nil {
+			fail()
+		}
+		fmt.Println("gradle-user-home-writable=true")
 	case "-m":
 		module := ""
 		if len(arguments) > 1 {
@@ -126,6 +207,64 @@ func TestGateToolHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "unsupported helper command")
 		fail()
 	}
+}
+
+func writeCursorAdapterFixture(path string, response []byte) error {
+	value := map[string]any{}
+	if err := json.Unmarshal(response, &value); err != nil {
+		return err
+	}
+	model, _ := value["model"].(map[string]any)
+	text := func(key, fallback string) string {
+		if item, ok := model[key].(string); ok && strings.TrimSpace(item) != "" {
+			return item
+		}
+		return fallback
+	}
+	modelName := text("name", "gate-test-model")
+	modelVersion := text("version", "1")
+	modelProvider := text("provider", "cursor")
+	modelParameters := map[string]any{}
+	if parameters, ok := model["parameters"].(map[string]any); ok {
+		for key, item := range parameters {
+			modelParameters[key] = item
+		}
+	}
+	events := []any{
+		map[string]any{
+			"type": "system", "subtype": "init",
+			"session_id": "gate-adapter-session",
+			"model": map[string]any{
+				"provider": modelProvider, "name": modelName,
+				"version": modelVersion, "parameters": modelParameters,
+			},
+		},
+		map[string]any{
+			"type": "result", "subtype": "success", "is_error": false,
+			"duration_ms": 12,
+			"session_id":  "gate-adapter-session",
+			"request_id":  "gate-adapter-request",
+			"result":      string(response),
+			"usage": map[string]any{
+				"inputTokens": 8, "outputTokens": 2,
+				"cacheReadTokens": 0, "cacheWriteTokens": 0,
+			},
+		},
+	}
+	var output strings.Builder
+	for _, event := range events {
+		body, err := json.Marshal(event)
+		if err != nil {
+			return err
+		}
+		output.Write(body)
+		output.WriteByte('\n')
+	}
+	if path == "" {
+		_, err := os.Stdout.Write([]byte(output.String()))
+		return err
+	}
+	return os.WriteFile(path, []byte(output.String()), 0o644)
 }
 
 func helperArguments() []string {

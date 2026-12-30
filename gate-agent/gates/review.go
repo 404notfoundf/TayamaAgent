@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	contracts "tayamaagent.local/platform/contracts"
+	"tayamaagent.local/platform/evaluation"
 	"tayamaagent.local/platform/harness"
 	agentruntime "tayamaagent.local/platform/runtime"
 )
@@ -361,6 +362,17 @@ func sameReviewLocation(left, right map[string]any) bool {
 }
 
 func AcceptReview(repo string, record *agentruntime.RunUpdate, scope map[string]any, submitted map[string]any, previous []map[string]any) (map[string]any, error) {
+	return acceptReview(repo, record, scope, submitted, previous, true)
+}
+
+func acceptReview(
+	repo string,
+	record *agentruntime.RunUpdate,
+	scope map[string]any,
+	submitted map[string]any,
+	previous []map[string]any,
+	requirePlatformHarness bool,
+) (map[string]any, error) {
 	errorsList := []string{}
 	warnings := []string{}
 	accepted := []map[string]any{}
@@ -382,12 +394,19 @@ func AcceptReview(repo string, record *agentruntime.RunUpdate, scope map[string]
 	input, _ := record.Input()
 	advisorPolicy := gateAdvisorPolicy(
 		scope, patch, contracts.Bool(input, "advisor_requested"))
-	harnessCalls, harnessProblems, err := harness.Record(record, harness.Policy{
+	policy := harness.Policy{
 		Agent: "gate", InputRef: "evidence/review-submitted.json",
 		Allowed: []string{"expert-reviewer"}, Required: contracts.StringSlice(request["harness_required"]),
 		Sections: map[string][]string{"expert-reviewer": {"## Spec", "## Standards"}},
 		Advisor:  advisorPolicy,
-	}, submitted)
+	}
+	var harnessCalls []map[string]any
+	var harnessProblems []string
+	if requirePlatformHarness {
+		harnessCalls, harnessProblems, err = harness.Record(record, policy, submitted)
+	} else {
+		harnessCalls, harnessProblems, err = harness.RecordRecorded(record, policy, submitted)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -501,12 +520,33 @@ func AcceptReview(repo string, record *agentruntime.RunUpdate, scope map[string]
 		reason = strings.Join(errorsList, "；")
 	}
 	evidenceRefs := []string{"evidence/review-request.json", "evidence/review-submitted.json"}
+	if record.HasEvidence(harness.PlatformHarnessRecordPath) &&
+		!containString(evidenceRefs, harness.PlatformHarnessRecordPath) {
+		evidenceRefs = append(evidenceRefs, harness.PlatformHarnessRecordPath)
+	}
 	if len(harnessCalls) > 0 {
 		evidenceRefs = append(evidenceRefs, "evidence/harness/calls.json")
 		for _, call := range harnessCalls {
 			if ref := contracts.String(call, "artifact_ref"); ref != "" {
 				evidenceRefs = append(evidenceRefs, ref)
 			}
+			if ref := contracts.String(call, "response_ref"); ref != "" &&
+				!containString(evidenceRefs, ref) {
+				evidenceRefs = append(evidenceRefs, ref)
+			}
+		}
+	}
+	if contracts.String(advisor, "status") != "not_triggered" &&
+		record.HasEvidence("evidence/advisor/result.json") &&
+		!containString(evidenceRefs, "evidence/advisor/result.json") {
+		evidenceRefs = append(evidenceRefs, "evidence/advisor/result.json")
+	}
+	for _, ref := range []string{
+		"evidence/advisor/" + evaluation.RunnerTelemetryArtifact,
+		"evidence/advisor/cursor-telemetry.json",
+	} {
+		if record.HasEvidence(ref) && !containString(evidenceRefs, ref) {
+			evidenceRefs = append(evidenceRefs, ref)
 		}
 	}
 	for _, ref := range contracts.StringSlice(request["evidence_refs"]) {

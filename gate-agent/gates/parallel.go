@@ -9,13 +9,32 @@ import (
 )
 
 type scriptGateJob struct {
-	ID          string
-	Command     string
-	Prepare     string
-	Ranges      any
-	SkipReason  string
-	Materialize func(context.Context) (*agentruntime.CacheDirectoryLease, error)
-	Check       func(workspace string) string
+	ID             string
+	Command        string
+	Prepare        string
+	Ranges         any
+	SkipReason     string
+	TimeoutSeconds float64
+	Required       bool
+	Areas          []string
+	Custom         bool
+	ObservedArea   string
+	Materialize    func(context.Context) (*agentruntime.CacheDirectoryLease, error)
+	Check          func(workspace string) string
+}
+
+type gateCheckMetadata struct {
+	Required     bool
+	Areas        []string
+	Custom       bool
+	ObservedArea string
+}
+
+func (job scriptGateJob) metadata() gateCheckMetadata {
+	return gateCheckMetadata{
+		Required: job.Required, Areas: append([]string(nil), job.Areas...),
+		Custom: job.Custom, ObservedArea: job.ObservedArea,
+	}
 }
 
 func remainingSeconds(deadline time.Time) float64 {
@@ -30,7 +49,11 @@ func runScriptGateJobs(record *agentruntime.Run, jobs []scriptGateJob, gateSecon
 		wait.Add(1)
 		go func(index int, job scriptGateJob) {
 			defer wait.Done()
-			gateDeadline := time.Now().Add(time.Duration(gateSeconds * float64(time.Second)))
+			limit := gateSeconds
+			if job.TimeoutSeconds > 0 {
+				limit = job.TimeoutSeconds
+			}
+			gateDeadline := time.Now().Add(time.Duration(limit * float64(time.Second)))
 			if gateDeadline.After(overall) {
 				gateDeadline = overall
 			}
@@ -38,7 +61,7 @@ func runScriptGateJobs(record *agentruntime.Run, jobs []scriptGateJob, gateSecon
 			if job.SkipReason != "" || job.Command == "" || timeout <= 0 {
 				results[index], errs[index] = RunCheck(
 					"", record, job.ID, job.Command, timeout, job.Ranges,
-					job.SkipReason, "", "",
+					job.SkipReason, "", "", job.metadata(),
 				)
 				return
 			}
@@ -78,7 +101,7 @@ func runScriptGateJobs(record *agentruntime.Run, jobs []scriptGateJob, gateSecon
 				if partial := job.Check(workspace); partial != "" {
 					results[index], errs[index] = RunCheck(
 						workspace, record, job.ID, job.Command, remainingSeconds(gateDeadline),
-						job.Ranges, "", partial, "",
+						job.Ranges, "", partial, "", job.metadata(),
 					)
 					return
 				}
@@ -95,7 +118,7 @@ func runScriptGateJobs(record *agentruntime.Run, jobs []scriptGateJob, gateSecon
 			}
 			results[index], errs[index] = RunCheck(
 				workspace, record, job.ID, job.Command, remainingSeconds(gateDeadline),
-				job.Ranges, "", "", unavailable,
+				job.Ranges, "", "", unavailable, job.metadata(),
 			)
 		}(index, job)
 	}
