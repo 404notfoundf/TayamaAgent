@@ -33,7 +33,12 @@ type reviewPatchRow struct {
 	Text string
 }
 
-func PendingReview(record *agentruntime.Run, scope map[string]any, toolFindings, previous []map[string]any) (map[string]any, error) {
+func PendingReview(
+	record *agentruntime.Run,
+	scope map[string]any,
+	toolFindings, previous []map[string]any,
+	contextRefs, contextWarnings []string,
+) (map[string]any, error) {
 	evidenceRefs := []string{"evidence/review-request.json", "evidence/diff.patch"}
 	for _, item := range toolFindings {
 		for _, value := range strings.Split(contracts.String(item, "evidence"), "；") {
@@ -41,6 +46,18 @@ func PendingReview(record *agentruntime.Run, scope map[string]any, toolFindings,
 			if strings.HasPrefix(ref, "evidence/") && !containString(evidenceRefs, ref) {
 				evidenceRefs = append(evidenceRefs, ref)
 			}
+		}
+	}
+	contextPack := ""
+	for _, ref := range contextRefs {
+		if !strings.HasPrefix(ref, "evidence/context/") {
+			continue
+		}
+		if ref == contextPackRef {
+			contextPack = ref
+		}
+		if !containString(evidenceRefs, ref) {
+			evidenceRefs = append(evidenceRefs, ref)
 		}
 	}
 	required := []string{}
@@ -63,14 +80,19 @@ func PendingReview(record *agentruntime.Run, scope map[string]any, toolFindings,
 		"diff": "evidence/diff.patch", "files": scope["files"],
 		"changed_lines": scope["changed_lines"], "tool_findings": toolFindings, "previous_high": previous,
 		"evidence_refs": evidenceRefs, "kind": scope["kind"], "harness_required": required,
-		"advisor": harness.SummarizeAdvisor(advisorPolicy, nil),
+		"advisor": harness.SummarizeAdvisor(advisorPolicy, nil), "warnings": contextWarnings,
+	}
+	if contextPack != "" {
+		request["context"] = contextPack
 	}
 	if err := record.WriteJSONFile("evidence/review-request.json", request); err != nil {
 		return nil, err
 	}
+	resultRefs := []string{"evidence/review-request.json"}
+	resultRefs = append(resultRefs, contextRefs...)
 	result := map[string]any{
 		"gate_id": "review", "status": "PARTIAL", "reason": "等待模型审查并提交结论",
-		"findings": []any{}, "evidence_refs": []string{"evidence/review-request.json"},
+		"findings": []any{}, "warnings": contextWarnings, "evidence_refs": resultRefs,
 	}
 	if err := record.WriteJSONFile("evidence/gates/review.json", result); err != nil {
 		return nil, err
@@ -346,6 +368,7 @@ func AcceptReview(repo string, record *agentruntime.RunUpdate, scope map[string]
 	if err != nil {
 		return nil, err
 	}
+	warnings = append(warnings, contracts.StringSlice(request["warnings"])...)
 	patchData, truncated, err := contracts.ReadRegularFile(
 		filepath.Join(record.Evidence, "diff.patch"), agentruntime.MaxGitOutputBytes,
 	)
@@ -484,6 +507,11 @@ func AcceptReview(repo string, record *agentruntime.RunUpdate, scope map[string]
 			if ref := contracts.String(call, "artifact_ref"); ref != "" {
 				evidenceRefs = append(evidenceRefs, ref)
 			}
+		}
+	}
+	for _, ref := range contracts.StringSlice(request["evidence_refs"]) {
+		if strings.HasPrefix(ref, "evidence/context/") && !containString(evidenceRefs, ref) {
+			evidenceRefs = append(evidenceRefs, ref)
 		}
 	}
 	result := map[string]any{

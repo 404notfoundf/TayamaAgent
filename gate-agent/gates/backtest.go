@@ -259,7 +259,9 @@ func runBacktestCase(name string, runNumber int, directory, mode, modelOutputs, 
 			return fail(evaluation.AdapterOutcomePartial, err.Error())
 		}
 	}
-	result.Advisor = evaluation.ParseBacktestAdvisorResult(final["advisor"])
+	result.Advisor = evaluation.ParseBacktestAdvisorResult(
+		final["advisor"], final["harness_calls"],
+	)
 	result.ActualStatus = contracts.String(final, "status")
 	result.StatusCorrect = result.ActualStatus == config.Expect.Status
 	if !result.StatusCorrect {

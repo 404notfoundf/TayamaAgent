@@ -12,10 +12,12 @@ import (
 
 	contracts "tayamaagent.local/platform/contracts"
 	"tayamaagent.local/platform/harness"
+	"tayamaagent.local/platform/repocontext"
 	agentruntime "tayamaagent.local/platform/runtime"
 )
 
 const docSkip = "仅文档变更，不适用"
+const contextPackRef = "evidence/context/pack.json"
 
 type previousInfo struct {
 	items  []map[string]any
@@ -369,6 +371,79 @@ func finishAdmission(repo string, record agentruntime.RunRecord, extraWarnings [
 	return record.Finish(result, Card(result, rerun(repo, "admission", []string{"--prev-run-id", record.Identifier()})))
 }
 
+func buildAdmissionContext(
+	replayDir string,
+	record *agentruntime.Run,
+	files []string,
+	deadline time.Time,
+) ([]string, []string) {
+	warnings := []string{}
+	fail := func(err error) ([]string, []string) {
+		message := "生成门禁仓库上下文失败：" + err.Error()
+		warnings = append(warnings, message)
+		_ = record.Trace("collect_context", "failed", agentruntime.TraceOptions{
+			Tool: "repocontext", Detail: message,
+		})
+		return []string{}, warnings
+	}
+	if !time.Now().Before(deadline) {
+		return fail(contracts.Errorf("准入运行时限已到"))
+	}
+	workspace, err := workspaceFromReplay(replayDir)
+	if err != nil {
+		return fail(err)
+	}
+	patch, truncated, err := contracts.ReadRegularFile(
+		filepath.Join(record.Evidence, "diff.patch"), agentruntime.MaxGitOutputBytes,
+	)
+	if err != nil {
+		if closeErr := workspace.Close(); closeErr != nil {
+			err = contracts.Errorf("%v；清理回放快照失败：%v", err, closeErr)
+		}
+		return fail(err)
+	}
+	if truncated {
+		err = contracts.Errorf(
+			"增量补丁超过 %d 字节大小上限", agentruntime.MaxGitOutputBytes,
+		)
+		if closeErr := workspace.Close(); closeErr != nil {
+			err = contracts.Errorf("%v；清理回放快照失败：%v", err, closeErr)
+		}
+		return fail(err)
+	}
+	contextDeadline := time.Now().Add(20 * time.Second)
+	if contextDeadline.After(deadline) {
+		contextDeadline = deadline
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), contextDeadline)
+	manifest, contextErr := repocontext.BuildAndWrite(ctx, workspace.Path, record, repocontext.Options{
+		SeedFiles: files,
+		Query:     string(patch),
+	})
+	cancel()
+	closeErr := workspace.Close()
+	if contextErr != nil {
+		if closeErr != nil {
+			contextErr = contracts.Errorf("%v；清理回放快照失败：%v", contextErr, closeErr)
+		}
+		return fail(contextErr)
+	}
+	refs := manifest.EvidenceRefs
+	warnings = append(warnings, manifest.Warnings...)
+	if closeErr != nil {
+		warnings = append(warnings, "清理门禁上下文回放快照失败："+closeErr.Error())
+	}
+	status := "ok"
+	if len(warnings) > 0 {
+		status = "partial"
+	}
+	_ = record.Trace("collect_context", status, agentruntime.TraceOptions{
+		Tool: "repocontext", OutputRef: contextPackRef,
+		Detail: fmt.Sprintf("%d 个相关文件", len(manifest.Results)),
+	})
+	return refs, warnings
+}
+
 func Admission(repoRoot, baseline, previous string) (map[string]any, error) {
 	return admission(repoRoot, baseline, previous, "", false, true)
 }
@@ -579,8 +654,13 @@ func admission(
 	results = append(results, gateResults...)
 	warnings := []string{}
 	if selectedSet["review"] {
+		contextRefs, contextWarnings := buildAdmissionContext(
+			replayDir, record, contracts.StringSlice(area["files"]), deadline,
+		)
 		previous, _ := previousHigh(repo, previous)
-		if _, err := PendingReview(record, area, MergeFindings(results), previous.items); err != nil {
+		if _, err := PendingReview(
+			record, area, MergeFindings(results), previous.items, contextRefs, contextWarnings,
+		); err != nil {
 			return nil, err
 		}
 	}

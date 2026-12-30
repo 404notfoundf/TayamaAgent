@@ -79,6 +79,8 @@ tayama-gate prune --repo-root <业务仓> --keep 20 [--max-age-days 30] [--max-s
 
 代码增量的准入审查由外部 Agent 实际使用 `expert-reviewer`，并在产物中分别给出 `## Spec` 和 `## Standards`。业务仓没有完整 `.harness/` 结构时，规格来源使用 `review-request.json`、diff、需求上下文、相关测试和 `AGENTS.md`。
 
+需要模型审查时，Gate 会从本次回放代码快照生成 `evidence/context/pack.json` 及有界摘录，补充调用方、测试、配置和知识映射文档，并写入 `review-request.json` 与最终审查结果。外部 Agent 应先读取上下文包，再按需查看仓库副本。扫描跳过符号链接、二进制和缓存目录，按配额分批读目录并限制条目、文件、扫描字节、结果和摘录大小，查询词与摘录先脱敏再截断，私钥多行区段整段遮盖，同一文件的大小写或硬链接别名只读一次；上下文失败只增加 warning 和 Trace，不改变 Gate 判定。
+
 准出先运行真实检查；启用知识策略时同时核对 R6。R5 要求实际执行 `harness-quality` 并通过 `release --file` 提交 `release-draft.json`；产物分别包含 `## 真实检查` 和 `## 人工签字`。缺少调用时 R5 和整体结果保持 `PARTIAL`，`human_action=run_harness_quality`。人工签字仍只由用户输入和 `--signoff-by` 决定。
 
 调用版本填写对应 Harness `SKILL.md` 内容的 `sha256:<64 位小写十六进制>`。程序统一脱敏，保存到 `runs/<run_id>/evidence/harness/`，在 `calls.json` 和 `trace.jsonl` 中记录产物引用、内容哈希与版本。
@@ -86,6 +88,8 @@ tayama-gate prune --repo-root <业务仓> --keep 20 [--max-age-days 30] [--max-s
 Harness 版本必须匹配程序找到的 SKILL.md 原始内容 SHA-256。查找位置包括 CURSOR_HOME 下的 skills、用户 Cursor/Agents/Codex Skill 目录和业务仓 Skill 目录。找不到文件或摘要不匹配时，调用无效并保持 PARTIAL。
 
 门禁 Advisor 默认关闭，只按需给出第二意见。准入增量中的代码或配置文件实际出现事务、幂等、金额或鉴权相关路径、新增行或删除行时，`review-request.json` 会记录命中的触发项；纯文档变更不会仅因出现这些词语而自动触发。用户仍可用 `admission --advisor` 对任意变更显式请求。外部 Agent 仅在触发列表非空时实际调用允许的 `arch-review` 或 `security-audit`，并以 `role=advisor`、`trigger`、`outcome`、`duration_ms` 记录。成功调用需要产物；超时或失败需要 `error`。结果卡和 `result.json` 的 `advisor` 汇总触发原因、状态、调用次数与耗时，明确标注它不会自动改变准入结论；没有触发条件时不能出现 Advisor 调用。
+
+Advisor 前后比较只有在双方均为真实且可评分回测，数据集、版本、实验配置一致，逐次运行编号、评分覆盖及实际 Agent 和评分模型身份对齐，基线没有实际或待完成调用，候选每次运行都成功调用且调用明细齐全时，才给出可归因的质量变化。报告会区分实际尝试次数和仅待调用状态，并列出不可比较原因；旧报告缺少的字段保持未知，不会被补成零差异。
 
 Adapter 子进程只继承运行所需的系统路径、用户配置目录和显式 Adapter 参数，不继承其他宿主环境变量。最终模型执行器可显式接收 `CURSOR_API_KEY`；该变量不会传给 Gate 的业务脚本沙箱。
 

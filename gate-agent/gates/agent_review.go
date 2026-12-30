@@ -26,6 +26,7 @@ func agentReviewPrompt(skill, runID string) string {
 - 证据目录：TAYAMA_ADAPTER_EVIDENCE/evidence
 - 业务仓副本：TAYAMA_ADAPTER_REPO
 - 先读取 evidence/review-request.json、evidence/diff.patch、工具结论和相关源码
+- 如果 review-request.json 提供 context，先读取 evidence/context/pack.json，再按结果引用加载相关调用方、测试、配置和知识摘录，最后按需查看业务仓副本
 - 如果业务仓存在 knowledge/README.md，只按索引加载当前改动相关的说明
 - review-request.json 的 harness_required 列出必需 Harness Skill；必须实际执行，version 使用对应 SKILL.md 的 sha256，artifact 必须满足该 Skill 的证据要求
 - review-request.json 的 advisor.triggers 列出按需第二意见的触发条件；非空时实际调用 advisor.allowed 中的适用 Skill，空列表时不得调用 Advisor
