@@ -97,6 +97,17 @@ func TestParseBacktestAdvisorResultValidatesCallDetails(t *testing.T) {
 		map[string]any{
 			"name": "arch-review", "version": version, "role": "advisor",
 			"trigger": "user_requested", "outcome": "ok", "duration_ms": 420,
+			"model": map[string]any{
+				"provider": "test", "name": "advisor-model", "version": "1",
+				"parameters": map[string]any{},
+			},
+			"cost": map[string]any{
+				"amount": 0.12, "currency": "USD", "known": true,
+				"source": "cursor-cli-stream-json",
+				"usage": map[string]any{
+					"input_tokens": 200, "output_tokens": 50, "total_tokens": 250,
+				},
+			},
 			"artifact_ref":    "evidence/harness/arch-review-2.md",
 			"artifact_sha256": artifactSHA,
 		},
@@ -106,7 +117,13 @@ func TestParseBacktestAdvisorResultValidatesCallDetails(t *testing.T) {
 		parsed.CallRecords[0].Name != "arch-review" ||
 		parsed.CallRecords[0].Version != version ||
 		parsed.CallRecords[0].ArtifactRef != "evidence/harness/arch-review-2.md" ||
-		parsed.CallRecords[0].ArtifactSHA256 != artifactSHA {
+		parsed.CallRecords[0].ArtifactSHA256 != artifactSHA ||
+		parsed.CallRecords[0].Model == nil ||
+		parsed.CallRecords[0].Model.Name != "advisor-model" ||
+		parsed.CallRecords[0].Cost == nil ||
+		parsed.CallRecords[0].Cost.Amount != 0.12 ||
+		parsed.CallRecords[0].Cost.Usage == nil ||
+		parsed.CallRecords[0].Cost.Usage.TotalTokens != 250 {
 		t.Fatalf("Advisor 调用明细未完整保留：%+v", parsed)
 	}
 	if summaryOnly := ParseBacktestAdvisorResult(summary); summaryOnly == nil ||
@@ -136,6 +153,14 @@ func TestParseBacktestAdvisorResultValidatesCallDetails(t *testing.T) {
 		}},
 		{name: "count mismatch", mutate: func(calls []any, summary map[string]any) ([]any, map[string]any) {
 			summary["calls"] = 2
+			return calls, summary
+		}},
+		{name: "invalid model", mutate: func(calls []any, summary map[string]any) ([]any, map[string]any) {
+			delete(contracts.Objects(calls)[1]["model"].(map[string]any), "version")
+			return calls, summary
+		}},
+		{name: "invalid cost", mutate: func(calls []any, summary map[string]any) ([]any, map[string]any) {
+			contracts.Objects(calls)[1]["cost"].(map[string]any)["amount"] = -1
 			return calls, summary
 		}},
 	}
@@ -470,6 +495,20 @@ func TestBacktestAdvisorComparisonRejectsNonControlledRuns(t *testing.T) {
 			want: "缺少实际 Agent 模型身份",
 		},
 		{
+			name: "missing advisor model",
+			current: func(report *BacktestReport) {
+				report.Cases[0].Advisor.CallRecords[0].Model = nil
+			},
+			want: "候选 Advisor 调用缺少实际模型身份",
+		},
+		{
+			name: "missing advisor cost telemetry",
+			current: func(report *BacktestReport) {
+				report.Cases[0].Advisor.CallRecords[0].Cost.Source = ""
+			},
+			want: "候选 Advisor 调用缺少可信成本遥测",
+		},
+		{
 			name: "case run count changed",
 			current: func(report *BacktestReport) {
 				report.Cases = append(report.Cases, BacktestCaseResult{
@@ -591,6 +630,61 @@ func TestBacktestAdvisorComparisonRejectsReorderedRunModels(t *testing.T) {
 	}
 }
 
+func TestBacktestAdvisorComparisonRejectsInconsistentAdvisorModels(t *testing.T) {
+	build := func(advisorRequested bool) BacktestReport {
+		report := BacktestReport{
+			Agent: "gate", Mode: "real", QualityEligible: true,
+			DatasetHash: "sha256:dataset", ScorerVersion: BacktestScorerVersion,
+			BudgetCurrency: "USD", MaxRuns: 2, RunsPerCase: 2,
+			Adapter: "test-runner",
+			Runtime: map[string]any{
+				"agent_version": "test", "rules_version": "1",
+				"skill_hash": strings.Repeat("a", 64),
+			},
+			Environment: map[string]any{
+				"backtest_mode": "real", "timeout_seconds": float64(300),
+			},
+		}
+		if advisorRequested {
+			report.Environment["advisor_requested"] = true
+		}
+		AttachBacktestVersions(&report, "prompt", "grader", nil, nil)
+		model := AdapterModel{Provider: "test", Name: "primary", Version: "1"}
+		grader := AdapterModel{Provider: "test", Name: "grader", Version: "1"}
+		for run := 1; run <= 2; run++ {
+			advisor := advisorNotTriggeredResult()
+			if advisorRequested {
+				advisor = advisorCompletedResult(t)
+				if run == 2 {
+					advisor.CallRecords[0].Model.Name = "advisor-model-2"
+				}
+			}
+			RecordBacktestCase(&report, BacktestCaseResult{
+				Name: "case", Run: run, Passed: true, StatusCorrect: true,
+				EvidenceExpected: 1, EvidenceUsed: 1,
+				Model: &model, GraderModel: &grader,
+				Score: &BacktestScore{Level: 1, Reason: "test"}, Advisor: advisor,
+			})
+		}
+		FinalizeBacktestReport(&report)
+		return report
+	}
+	baseline := build(false)
+	current := build(true)
+	path := filepath.Join(t.TempDir(), "baseline.json")
+	if err := contracts.WriteJSON(path, baseline); err != nil {
+		t.Fatal(err)
+	}
+	if err := AttachBacktestBaseline(&current, path); err != nil {
+		t.Fatal(err)
+	}
+	change := current.Compare.AdvisorChanges[0]
+	if change.Comparable || change.QualityChange != nil ||
+		!strings.Contains(strings.Join(change.Issues, "；"), "候选逐次 Advisor 模型身份不一致") {
+		t.Fatalf("Advisor 模型变化不能被归因于 Advisor：%+v", change)
+	}
+}
+
 func advisorComparisonReport(
 	t *testing.T,
 	advisorRequested bool,
@@ -648,6 +742,17 @@ func advisorNotTriggeredResult() *BacktestAdvisorResult {
 func advisorCompletedResult(t *testing.T) *BacktestAdvisorResult {
 	t.Helper()
 	version := "sha256:" + strings.Repeat("c", 64)
+	model := &AdapterModel{
+		Provider: "test", Name: "advisor-model", Version: "1",
+		Parameters: map[string]any{},
+	}
+	cost := &AdapterCost{
+		Amount: 0.12, Currency: "USD", Known: true,
+		Source: "cursor-cli-stream-json",
+		Usage: &AdapterUsage{
+			InputTokens: 200, OutputTokens: 50, TotalTokens: 250,
+		},
+	}
 	return &BacktestAdvisorResult{
 		Status: "completed", Allowed: []string{"arch-review"},
 		Triggers: []string{"user_requested"}, Calls: 1, DurationMS: 420,
@@ -655,6 +760,7 @@ func advisorCompletedResult(t *testing.T) *BacktestAdvisorResult {
 		CallRecords: []BacktestAdvisorCall{{
 			Role: "advisor", Name: "arch-review", Version: version,
 			Trigger: "user_requested", Outcome: "ok", DurationMS: 420,
+			Model: model, Cost: cost,
 			ArtifactRef:    "evidence/harness/arch-review-2.md",
 			ArtifactSHA256: strings.Repeat("d", 64),
 		}},

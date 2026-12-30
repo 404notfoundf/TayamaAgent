@@ -13,15 +13,17 @@ import (
 const BacktestAdvisorInfluence = "recorded_only_does_not_change_verdict"
 
 type BacktestAdvisorCall struct {
-	Role           string `json:"role"`
-	Name           string `json:"name"`
-	Version        string `json:"version"`
-	Trigger        string `json:"trigger"`
-	Outcome        string `json:"outcome"`
-	DurationMS     int64  `json:"duration_ms"`
-	ArtifactRef    string `json:"artifact_ref,omitempty"`
-	ArtifactSHA256 string `json:"artifact_sha256,omitempty"`
-	Error          string `json:"error,omitempty"`
+	Role           string        `json:"role"`
+	Name           string        `json:"name"`
+	Version        string        `json:"version"`
+	Trigger        string        `json:"trigger"`
+	Outcome        string        `json:"outcome"`
+	DurationMS     int64         `json:"duration_ms"`
+	Model          *AdapterModel `json:"model,omitempty"`
+	Cost           *AdapterCost  `json:"cost,omitempty"`
+	ArtifactRef    string        `json:"artifact_ref,omitempty"`
+	ArtifactSHA256 string        `json:"artifact_sha256,omitempty"`
+	Error          string        `json:"error,omitempty"`
 }
 
 type BacktestAdvisorResult struct {
@@ -299,6 +301,20 @@ func parseBacktestAdvisorCalls(value any, summary BacktestAdvisorResult) ([]Back
 			Role: role, Name: name, Version: version, Trigger: trigger,
 			Outcome: outcome, DurationMS: duration,
 		}
+		if rawModel, present := object["model"]; present {
+			model, modelOK := parseBacktestAdvisorModel(rawModel)
+			if !modelOK {
+				return nil, false
+			}
+			record.Model = model
+		}
+		if rawCost, present := object["cost"]; present {
+			cost, costOK := parseBacktestAdvisorCost(rawCost)
+			if !costOK {
+				return nil, false
+			}
+			record.Cost = cost
+		}
 		artifactRef, hasArtifactRef, artifactRefValid := optionalBacktestAdvisorString(object, "artifact_ref")
 		artifactSHA, hasArtifactSHA, artifactSHAValid := optionalBacktestAdvisorString(object, "artifact_sha256")
 		if !artifactRefValid || !artifactSHAValid {
@@ -352,6 +368,54 @@ func parseBacktestAdvisorCalls(value any, summary BacktestAdvisorResult) ([]Back
 		}
 	}
 	return records, true
+}
+
+func parseBacktestAdvisorModel(value any) (*AdapterModel, bool) {
+	body, err := json.Marshal(value)
+	if err != nil {
+		return nil, false
+	}
+	var model AdapterModel
+	decoder := json.NewDecoder(strings.NewReader(string(body)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&model); err != nil {
+		return nil, false
+	}
+	if strings.TrimSpace(model.Provider) == "" ||
+		strings.TrimSpace(model.Name) == "" ||
+		strings.TrimSpace(model.Version) == "" {
+		return nil, false
+	}
+	return &model, true
+}
+
+func parseBacktestAdvisorCost(value any) (*AdapterCost, bool) {
+	body, err := json.Marshal(value)
+	if err != nil {
+		return nil, false
+	}
+	var cost AdapterCost
+	decoder := json.NewDecoder(strings.NewReader(string(body)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&cost); err != nil {
+		return nil, false
+	}
+	if strings.TrimSpace(cost.Currency) == "" || cost.Amount < 0 ||
+		math.IsNaN(cost.Amount) || math.IsInf(cost.Amount, 0) {
+		return nil, false
+	}
+	if cost.Usage != nil && invalidBacktestAdvisorUsage(*cost.Usage) {
+		return nil, false
+	}
+	cost.Currency = strings.ToUpper(cost.Currency)
+	return &cost, true
+}
+
+func invalidBacktestAdvisorUsage(usage AdapterUsage) bool {
+	return usage.InputTokens < 0 || usage.OutputTokens < 0 ||
+		usage.CacheReadTokens < 0 || usage.CacheWriteTokens < 0 ||
+		usage.ReasoningTokens < 0 || usage.TotalTokens < 0 ||
+		usage.ToolCalls < 0
 }
 
 func optionalBacktestAdvisorString(object map[string]any, key string) (string, bool, bool) {
@@ -581,8 +645,55 @@ func advisorComparisonIssues(
 		if currentAdvisor.CompletedRuns > 0 && !advisorCallDetailsComplete(current, caseName) {
 			issues = append(issues, "缺少完整 Advisor 调用明细，无法核对 Skill 版本和产物")
 		}
+		issues = append(issues, advisorCallAccountingIssues(current, caseName)...)
 	}
 	return issues
+}
+
+func advisorCallAccountingIssues(report BacktestReport, caseName string) []string {
+	issues := []string{}
+	models := map[string]bool{}
+	missingModel := false
+	invalidCost := false
+	for _, item := range report.Cases {
+		if item.Name != caseName || item.Advisor == nil || item.Advisor.Status != "completed" {
+			continue
+		}
+		for _, call := range item.Advisor.CallRecords {
+			if call.Outcome != "ok" {
+				continue
+			}
+			if validAdvisorModel(call.Model) {
+				models[singleModelIdentity(*call.Model)] = true
+			} else {
+				missingModel = true
+			}
+			if !validAdvisorCallCost(call.Cost) {
+				invalidCost = true
+			}
+		}
+	}
+	if missingModel {
+		issues = append(issues, "候选 Advisor 调用缺少实际模型身份")
+	}
+	if invalidCost {
+		issues = append(issues, "候选 Advisor 调用缺少可信成本遥测")
+	}
+	if len(models) > 1 {
+		issues = append(issues, "候选逐次 Advisor 模型身份不一致")
+	}
+	return issues
+}
+
+func validAdvisorCallCost(cost *AdapterCost) bool {
+	if cost == nil {
+		return false
+	}
+	return strings.TrimSpace(cost.Currency) != "" &&
+		strings.TrimSpace(cost.Source) != "" &&
+		cost.Amount >= 0 &&
+		(cost.Known || cost.Usage != nil) &&
+		(cost.Usage == nil || !invalidBacktestAdvisorUsage(*cost.Usage))
 }
 
 func advisorCallDetailsComplete(report BacktestReport, caseName string) bool {

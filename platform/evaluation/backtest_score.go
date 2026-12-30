@@ -166,10 +166,75 @@ func quantizeRubricScore(score float64) float64 {
 
 func CombineAdapterCosts(first, second AdapterCost) (AdapterCost, error) {
 	if !strings.EqualFold(first.Currency, second.Currency) {
-		return AdapterCost{}, contracts.Errorf("Agent 与评分器成本币种不一致")
+		return AdapterCost{}, contracts.Errorf("待合并调用的成本币种不一致")
 	}
 	if first.Amount < 0 || second.Amount < 0 {
 		return AdapterCost{}, contracts.Errorf("成本不能为负数")
 	}
-	return AdapterCost{Amount: first.Amount + second.Amount, Currency: strings.ToUpper(first.Currency)}, nil
+	combined := AdapterCost{
+		Amount: first.Amount + second.Amount, Currency: strings.ToUpper(first.Currency),
+		Known:  first.CostKnown() && second.CostKnown(),
+		Source: combineAdapterCostSource(first.Source, second.Source),
+	}
+	if !combined.CostKnown() {
+		combined.Amount = 0
+	}
+	combined.Usage = combineAdapterUsage(first.Usage, second.Usage)
+	return combined, nil
+}
+
+func combineAdapterCostSource(sources ...string) string {
+	parts := []string{}
+	seen := map[string]bool{}
+	for _, source := range sources {
+		for _, part := range strings.Split(source, "+") {
+			part = strings.TrimSpace(part)
+			if part == "" || seen[part] {
+				continue
+			}
+			seen[part] = true
+			parts = append(parts, part)
+		}
+	}
+	return strings.Join(parts, "+")
+}
+
+func combineAdapterUsage(first, second *AdapterUsage) *AdapterUsage {
+	if first == nil && second == nil {
+		return nil
+	}
+	combined := &AdapterUsage{}
+	for _, usage := range []*AdapterUsage{first, second} {
+		if usage == nil {
+			continue
+		}
+		combined.InputTokens += usage.InputTokens
+		combined.OutputTokens += usage.OutputTokens
+		combined.CacheReadTokens += usage.CacheReadTokens
+		combined.CacheWriteTokens += usage.CacheWriteTokens
+		combined.ReasoningTokens += usage.ReasoningTokens
+		combined.TotalTokens += usage.TotalTokens
+		combined.ToolCalls += usage.ToolCalls
+		for _, name := range usage.ToolNames {
+			if !containsString(combined.ToolNames, name) {
+				combined.ToolNames = append(combined.ToolNames, name)
+			}
+		}
+		if combined.SessionID == "" {
+			combined.SessionID = usage.SessionID
+		}
+		if combined.RequestID == "" {
+			combined.RequestID = usage.RequestID
+		}
+	}
+	return combined
+}
+
+func containsString(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
 }
