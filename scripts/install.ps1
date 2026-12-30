@@ -1,9 +1,16 @@
 param(
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA "TayamaAgent\bin"),
-    [string]$SkillsDir = (Join-Path $HOME ".cursor\skills")
+    [string]$SkillsDir = ""
 )
 
 $ErrorActionPreference = "Stop"
+if (-not $SkillsDir) {
+    $SkillsDir = if ($env:TAYAMA_SKILL_HOME) {
+        $env:TAYAMA_SKILL_HOME
+    } else {
+        Join-Path $env:LOCALAPPDATA "TayamaAgent\skills"
+    }
+}
 $RuntimeDir = Join-Path $InstallDir "runtime"
 New-Item -ItemType Directory -Force -Path $InstallDir, $RuntimeDir, $SkillsDir | Out-Null
 
@@ -12,6 +19,8 @@ Copy-Item -Force -LiteralPath (Join-Path $PSScriptRoot "tayama-gate.exe") -Desti
 Copy-Item -Force -LiteralPath (Join-Path $PSScriptRoot "tayama-workflow.exe") -Destination $RuntimeDir
 Copy-Item -Force -LiteralPath (Join-Path $PSScriptRoot "runner-cursor.ps1") `
     -Destination (Join-Path $InstallDir "tayama-cursor-runner.ps1")
+Copy-Item -Force -LiteralPath (Join-Path $PSScriptRoot "runner-codex.ps1") `
+    -Destination (Join-Path $InstallDir "tayama-codex-runner.ps1")
 
 $launcherTemplate = @'
 @echo off

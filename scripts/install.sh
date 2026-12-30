@@ -3,7 +3,8 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 INSTALL_DIR=${1:-"$HOME/.local/bin"}
-SKILLS_DIR=${2:-"${CURSOR_HOME:-$HOME/.cursor}/skills"}
+DEFAULT_SKILLS_DIR=${XDG_DATA_HOME:-"$HOME/.local/share"}/tayama/skills
+SKILLS_DIR=${2:-"${TAYAMA_SKILL_HOME:-$DEFAULT_SKILLS_DIR}"}
 RUNTIME_DIR="$INSTALL_DIR/runtime"
 
 mkdir -p "$INSTALL_DIR" "$RUNTIME_DIR" "$SKILLS_DIR"
@@ -11,6 +12,7 @@ install -m 0755 "$ROOT/tayama-diagnose" "$RUNTIME_DIR/tayama-diagnose"
 install -m 0755 "$ROOT/tayama-gate" "$RUNTIME_DIR/tayama-gate"
 install -m 0755 "$ROOT/tayama-workflow" "$RUNTIME_DIR/tayama-workflow"
 install -m 0755 "$ROOT/runner-cursor.sh" "$INSTALL_DIR/tayama-cursor-runner"
+install -m 0755 "$ROOT/runner-codex.sh" "$INSTALL_DIR/tayama-codex-runner"
 
 write_launcher() {
     agent=$1

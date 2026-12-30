@@ -1,9 +1,9 @@
 name: Tayama Gate Actions
-description: Install a verified Tayama Agent release and run admission, final Agent review, or release checks.
+description: Install a verified Tayama Agent release and run admission, final Agent review, quality reporting, or release checks.
 
 inputs:
   operation:
-    description: "Action operation: admission, review, or release."
+    description: "Action operation: admission, review, quality, or release."
     required: false
     default: admission
   version:
@@ -54,6 +54,10 @@ inputs:
     description: Gate admission timeout in seconds.
     required: false
     default: "900"
+  dependency-cache-dir:
+    description: Optional canonical absolute trusted directory outside the repository containing pre-prepared dependency caches for admission prepare commands.
+    required: false
+    default: ""
   upload-artifact:
     description: Upload the workflow handoff and gate evidence as a workflow artifact.
     required: false
@@ -70,32 +74,40 @@ inputs:
     description: Existing admission run ID for review, or the exact admission run required by release.
     required: false
     default: ""
-  agent-runner:
-    description: Runner for final Agent review. Use cursor for the bundled Cursor CLI adapter or provide an executable.
+  admission-actions-run-id:
+    description: Original GitHub Actions admission run ID required by review, quality, and release evidence binding.
     required: false
-    default: cursor
+    default: ""
+  advisor-model:
+    description: Optional validated model for independent Advisor execution. Defaults to repository variable TAYAMA_ADVISOR_MODEL.
+    required: false
+    default: ""
+  agent-runner:
+    description: Runner for final Agent review or quality reporting. Use codex or cursor for a bundled adapter, or provide a trusted executable. Must be explicit for review and quality.
+    required: false
+    default: ""
   agent-runner-args:
     description: JSON array of arguments passed to agent-runner.
     required: false
     default: "[]"
-  agent-skill-file:
-    description: Gate Skill file. Defaults to the Gate Skill included in the verified archive.
+  skill-home:
+    description: Trusted Skill directory outside the repository, laid out as <home>/skills/<name>/SKILL.md.
     required: false
     default: ""
-  harness-skill-file:
-    description: Path to the current Harness expert-reviewer SKILL.md. Required for code admission review.
+  runner-api-key:
+    description: Explicit Runner credential passed only as TAYAMA_RUNNER_API_KEY. The selected Runner maps it to its provider variable.
     required: false
     default: ""
   cursor-home:
-    description: Cursor home containing installed Harness Skills when harness-skill-file is not used.
+    description: Deprecated compatibility alias for skill-home.
     required: false
     default: ""
   cursor-api-key:
-    description: Explicit Cursor API key passed only to the final Agent runner.
+    description: Deprecated compatibility credential passed as CURSOR_API_KEY only when agent-runner is cursor.
     required: false
     default: ""
   agent-timeout-seconds:
-    description: Final Agent review timeout in seconds.
+    description: Final Agent review or quality reporting timeout in seconds.
     required: false
     default: "300"
   signoff-by:
@@ -110,6 +122,18 @@ inputs:
     description: Optional directory that confines release-draft-path, such as a downloaded Artifact directory.
     required: false
     default: ""
+  quality-run-dir:
+    description: Restored final admission run directory used by the isolated quality report.
+    required: false
+    default: ""
+  quality-binding-file:
+    description: Strict JSON file binding the quality report to an exact commit, admission run, and final review evidence.
+    required: false
+    default: ""
+  quality-output-dir:
+    description: Independent output directory for the isolated quality response, telemetry, platform evidence, and release draft.
+    required: false
+    default: ""
 
 outputs:
   workflow-id:
@@ -119,7 +143,7 @@ outputs:
     description: Gate admission or release run ID.
     value: ${{ steps.handoff.outputs.gate_run_id || steps.gate_linux.outputs.gate_run_id || steps.gate_windows.outputs.gate_run_id }}
   gate-status:
-    description: Final gate status returned by admission, review, or release.
+    description: Final gate status returned by admission, review, quality, or release.
     value: ${{ steps.handoff.outputs.gate_status || steps.gate_linux.outputs.gate_status || steps.gate_windows.outputs.gate_status }}
   ready-for-agent:
     description: True when the run is PARTIAL and ready for external model review.
@@ -139,6 +163,12 @@ outputs:
   artifact-name:
     description: Name of the uploaded evidence artifact.
     value: ${{ steps.handoff.outputs.artifact_name || steps.gate_linux.outputs.artifact_name || steps.gate_windows.outputs.artifact_name }}
+  release-draft-path:
+    description: Absolute path to release-draft.json produced by operation quality.
+    value: ${{ steps.gate_linux.outputs.release_draft_path || steps.gate_windows.outputs.release_draft_path }}
+  quality-evidence-path:
+    description: Absolute path to platform-generated quality-evidence.json.
+    value: ${{ steps.gate_linux.outputs.quality_evidence_path || steps.gate_windows.outputs.quality_evidence_path }}
 
 runs:
   using: composite
@@ -150,8 +180,8 @@ runs:
         TAYAMA_OPERATION: ${{ inputs.operation }}
       run: |
         case "$TAYAMA_OPERATION" in
-          admission|review|release) ;;
-          *) echo "::error::operation must be admission, review, or release"; exit 1 ;;
+          admission|review|quality|release) ;;
+          *) echo "::error::operation must be admission, review, quality, or release"; exit 1 ;;
         esac
 
     - name: Validate operation on Windows
@@ -160,8 +190,8 @@ runs:
       env:
         TAYAMA_OPERATION: ${{ inputs.operation }}
       run: |
-        if ($env:TAYAMA_OPERATION -notin @("admission", "review", "release")) {
-            Write-Error "operation must be admission, review, or release"
+        if ($env:TAYAMA_OPERATION -notin @("admission", "review", "quality", "release")) {
+            Write-Error "operation must be admission, review, quality, or release"
             exit 1
         }
 
@@ -216,6 +246,8 @@ runs:
         TAYAMA_REGISTRY_REF: ${{ inputs.registry-ref }}
         TAYAMA_WORKFLOW: ${{ inputs.workflow }}
         TAYAMA_TIMEOUT_SECONDS: ${{ inputs.timeout-seconds }}
+        TAYAMA_DEPENDENCY_CACHE_DIR: ${{ inputs.dependency-cache-dir }}
+        TAYAMA_ADMISSION_ACTIONS_RUN_ID: ${{ github.run_id }}
       run: bash "$TAYAMA_ACTION_PATH/scripts/run-ci.sh"
 
     - name: Run Tayama CI admission on Windows
@@ -232,6 +264,8 @@ runs:
         TAYAMA_REGISTRY_REF: ${{ inputs.registry-ref }}
         TAYAMA_WORKFLOW: ${{ inputs.workflow }}
         TAYAMA_TIMEOUT_SECONDS: ${{ inputs.timeout-seconds }}
+        TAYAMA_DEPENDENCY_CACHE_DIR: ${{ inputs.dependency-cache-dir }}
+        TAYAMA_ADMISSION_ACTIONS_RUN_ID: ${{ github.run_id }}
       run: "& (Join-Path $env:TAYAMA_ACTION_PATH 'scripts/run-ci.ps1')"
 
     - name: Read CI handoff
@@ -252,9 +286,9 @@ runs:
           const parseHandoff = require(`${process.env.TAYAMA_ACTION_PATH}/scripts/parse-handoff.js`);
           await parseHandoff({ core, context });
 
-    - name: Run final Agent review or release on Linux
+    - name: Run final Agent review, quality report, or release on Linux
       id: gate_linux
-      if: ${{ (inputs.operation == 'review' || inputs.operation == 'release') && runner.os == 'Linux' }}
+      if: ${{ (inputs.operation == 'review' || inputs.operation == 'quality' || inputs.operation == 'release') && runner.os == 'Linux' }}
       shell: bash
       env:
         TAYAMA_ACTION_PATH: ${{ github.action_path }}
@@ -262,22 +296,28 @@ runs:
         TAYAMA_BIN_DIR: ${{ steps.install_linux.outputs.bin_dir }}
         TAYAMA_REPO_ROOT: ${{ inputs.repo-root }}
         TAYAMA_GATE_RUN_ID: ${{ inputs.gate-run-id }}
+        TAYAMA_ADMISSION_ACTIONS_RUN_ID: ${{ inputs.admission-actions-run-id }}
+        TAYAMA_ADVISOR_MODEL: ${{ inputs.advisor-model || vars.TAYAMA_ADVISOR_MODEL }}
         TAYAMA_AGENT_RUNNER: ${{ inputs.agent-runner }}
         TAYAMA_AGENT_RUNNER_ARGS: ${{ inputs.agent-runner-args }}
-        TAYAMA_AGENT_SKILL_FILE: ${{ inputs.agent-skill-file }}
-        TAYAMA_HARNESS_SKILL_FILE: ${{ inputs.harness-skill-file }}
+        TAYAMA_AGENT_MODEL: ${{ vars.TAYAMA_AGENT_MODEL }}
+        TAYAMA_SKILL_HOME: ${{ inputs.skill-home || inputs.cursor-home }}
         TAYAMA_CURSOR_HOME: ${{ inputs.cursor-home }}
-        CURSOR_API_KEY: ${{ inputs.cursor-api-key }}
+        TAYAMA_RUNNER_API_KEY: ${{ inputs.runner-api-key }}
+        CURSOR_API_KEY: ${{ inputs.agent-runner == 'cursor' && inputs.cursor-api-key || '' }}
         TAYAMA_AGENT_TIMEOUT_SECONDS: ${{ inputs.agent-timeout-seconds }}
         TAYAMA_SIGNOFF_BY: ${{ inputs.signoff-by }}
         TAYAMA_RELEASE_DRAFT_PATH: ${{ inputs.release-draft-path }}
         TAYAMA_RELEASE_DRAFT_ROOT: ${{ inputs.release-draft-root }}
+        TAYAMA_QUALITY_RUN_DIR: ${{ inputs.quality-run-dir }}
+        TAYAMA_QUALITY_BINDING_FILE: ${{ inputs.quality-binding-file }}
+        TAYAMA_QUALITY_OUTPUT_DIR: ${{ inputs.quality-output-dir }}
         TAYAMA_ARTIFACT_NAME: ${{ inputs.artifact-name }}
       run: node "$TAYAMA_ACTION_PATH/scripts/run-gate.js"
 
-    - name: Run final Agent review or release on Windows
+    - name: Run final Agent review, quality report, or release on Windows
       id: gate_windows
-      if: ${{ (inputs.operation == 'review' || inputs.operation == 'release') && runner.os == 'Windows' }}
+      if: ${{ (inputs.operation == 'review' || inputs.operation == 'quality' || inputs.operation == 'release') && runner.os == 'Windows' }}
       shell: powershell
       env:
         TAYAMA_ACTION_PATH: ${{ github.action_path }}
@@ -285,16 +325,22 @@ runs:
         TAYAMA_BIN_DIR: ${{ steps.install_windows.outputs.bin_dir }}
         TAYAMA_REPO_ROOT: ${{ inputs.repo-root }}
         TAYAMA_GATE_RUN_ID: ${{ inputs.gate-run-id }}
+        TAYAMA_ADMISSION_ACTIONS_RUN_ID: ${{ inputs.admission-actions-run-id }}
+        TAYAMA_ADVISOR_MODEL: ${{ inputs.advisor-model || vars.TAYAMA_ADVISOR_MODEL }}
         TAYAMA_AGENT_RUNNER: ${{ inputs.agent-runner }}
         TAYAMA_AGENT_RUNNER_ARGS: ${{ inputs.agent-runner-args }}
-        TAYAMA_AGENT_SKILL_FILE: ${{ inputs.agent-skill-file }}
-        TAYAMA_HARNESS_SKILL_FILE: ${{ inputs.harness-skill-file }}
+        TAYAMA_AGENT_MODEL: ${{ vars.TAYAMA_AGENT_MODEL }}
+        TAYAMA_SKILL_HOME: ${{ inputs.skill-home || inputs.cursor-home }}
         TAYAMA_CURSOR_HOME: ${{ inputs.cursor-home }}
-        CURSOR_API_KEY: ${{ inputs.cursor-api-key }}
+        TAYAMA_RUNNER_API_KEY: ${{ inputs.runner-api-key }}
+        CURSOR_API_KEY: ${{ inputs.agent-runner == 'cursor' && inputs.cursor-api-key || '' }}
         TAYAMA_AGENT_TIMEOUT_SECONDS: ${{ inputs.agent-timeout-seconds }}
         TAYAMA_SIGNOFF_BY: ${{ inputs.signoff-by }}
         TAYAMA_RELEASE_DRAFT_PATH: ${{ inputs.release-draft-path }}
         TAYAMA_RELEASE_DRAFT_ROOT: ${{ inputs.release-draft-root }}
+        TAYAMA_QUALITY_RUN_DIR: ${{ inputs.quality-run-dir }}
+        TAYAMA_QUALITY_BINDING_FILE: ${{ inputs.quality-binding-file }}
+        TAYAMA_QUALITY_OUTPUT_DIR: ${{ inputs.quality-output-dir }}
         TAYAMA_ARTIFACT_NAME: ${{ inputs.artifact-name }}
       run: node "$env:TAYAMA_ACTION_PATH/scripts/run-gate.js"
 
