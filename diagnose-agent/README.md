@@ -39,6 +39,8 @@ tayama-diagnose prune --repo-root <业务仓> --keep 20 [--max-age-days 30] [--m
 
 业务仓存在 `knowledge/README.md` 时，外部诊断 Agent 按索引加载与失败模块相关的说明。源码、测试和本次采集证据优先；知识可能过期时只记录差异，不在诊断流程中直接改库。知识基线和回写由共享 `tayama-workflow knowledge` 管理。
 
+采集源码、配置、diff 和日志后，诊断会生成 `evidence/context/pack.json` 及有界摘录，补充调用方、相关测试、配置和知识映射文档。外部 Agent 应先读取上下文包，再按需查看仓库中的其他文件。扫描跳过符号链接、二进制文件和缓存目录，按配额分批读目录并限制条目、文件、扫描字节、结果和摘录大小；查询词与摘录先脱敏再截断，私钥多行区段整段遮盖，同一文件的大小写或硬链接别名只读一次。上下文失败只增加 warning 和 Trace，不中断诊断。
+
 `collect --command` 默认不执行命令，只有显式传入 `--confirm-command` 才会重跑。`patch --decision apply` 应用补丁后会用记录中的原失败命令自动复验；通过时进入准入，仍失败或超时则返回诊断，命令无法启动时记为 `BLOCKED`。复验输出单独保存为 `evidence/rerun.log`，不覆盖首次复现证据。日志输入直接读取固定快照，不触发命令。源码摘录、配置复制件、最近 diff 和日志在写入前按常见凭据模式脱敏；环境变量和配置引用不会被当成明文。用户确认、应用和拒绝都会写入 `trace.jsonl`。
 
 运行输入会记录应用、需求、仓库、分支、基线和触发人。可用 `TAYAMA_APPLICATION`、`TAYAMA_REQUIREMENT_ID`、`TAYAMA_BASELINE`、`TAYAMA_TRIGGER_KIND`、`TAYAMA_TRIGGER_BY` 提供应用侧信息；结果会保存二进制版本、规则版本、Skill 哈希和提交的模型信息。回测报告包含 Case 数据集哈希、评分器版本、预算、最大次数与执行环境。
@@ -155,6 +157,8 @@ rubric:
 每个运行和 Case 都带 `tayama-integrity.json`，用 SHA-256 记录输入、结论、回放和证据文件。回测执行 Case 前会校验清单；关键证据缺失或内容变化时，该运行记 `NOT_RUN`，不会用剩余文件继续评分。运行结束时如果结果引用的证据不存在，也会拒绝写入 `result.json`。回测报告同时保存 `source_run_ids`，供运行记录清理识别来源。
 
 每次回测都会把完整报告写入不可变历史，再输出到标准输出或 `--output`。默认目录是用户配置目录下的 `TayamaAgent/history/diagnose`，可用 `--history-dir` 或 `TAYAMA_HISTORY_DIR` 覆盖。报告记录 `report_id`、`evaluated_at`、`git_commit`、`config_hash`，以及 Agent、规则、Skill、提示词、评分器和评分器提示词版本。配置哈希覆盖执行参数、超时、预算、运行环境、模型模式和数据身份，适配器参数只保存 SHA-256。`git_commit` 来自二进制构建元数据，未注入 VCS 信息时写 `unrecorded`。
+
+比较基线中的 Advisor 数据时，报告会核对双方真实与可评分状态、数据集、版本、实验配置、逐次运行与评分覆盖，以及实际 Agent 和评分模型身份。只有在基线没有实际或待完成的 Advisor 调用、候选每次运行都成功调用且调用明细齐全时，才附上可归因的五档分、稳定性、误报漏报、证据使用、复核需求、耗时和成本差异；否则写明不可比较原因。`attempted_runs` 只统计实际调用尝试，旧报告缺失字段时不会被推定为执行了 Advisor。
 
 运行 `tayama-diagnose history --case <Case名>` 可以按时间查看该 Case 的多次结果。每条结果包含版本和模型信息，并标出 `model_changed`、`agent_changed`、`grader_changed`。相邻结果还给出平均分、成功率、延迟和分币种成本差值，历史文件以独占方式创建，重复保存同一报告会复用原文件。
 

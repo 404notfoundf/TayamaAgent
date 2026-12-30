@@ -1,12 +1,15 @@
 package diagnose
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	contracts "tayamaagent.local/platform/contracts"
 	"tayamaagent.local/platform/harness"
+	"tayamaagent.local/platform/repocontext"
 	agentruntime "tayamaagent.local/platform/runtime"
 )
 
@@ -349,6 +352,40 @@ func startWithConfirmation(
 	}
 	if record.HasEvidence("evidence/recent.diff") {
 		evidence = append(evidence, "evidence/recent.diff")
+	}
+	contextSeeds := make([]string, 0, len(sources)+len(changed)+len(configFiles))
+	for _, item := range sources {
+		contextSeeds = append(contextSeeds, item.File)
+	}
+	contextSeeds = append(contextSeeds, changed...)
+	for _, name := range configFiles {
+		if record.HasEvidence("evidence/config/" + name) {
+			contextSeeds = append(contextSeeds, name)
+		}
+	}
+	contextCtx, contextCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	manifest, contextErr := repocontext.BuildAndWrite(contextCtx, repo, record, repocontext.Options{
+		SeedFiles: contextSeeds,
+		Query:     symptom + "\n" + command + "\n" + strings.Join(textBodies, "\n"),
+	})
+	contextCancel()
+	if contextErr != nil {
+		message := "生成仓库上下文失败：" + contextErr.Error()
+		warnings = append(warnings, message)
+		_ = record.Trace("collect_context", "failed", agentruntime.TraceOptions{
+			Tool: "repocontext", Detail: message,
+		})
+	} else {
+		evidence = append(evidence, manifest.EvidenceRefs...)
+		warnings = append(warnings, manifest.Warnings...)
+		status := "ok"
+		if len(manifest.Warnings) > 0 {
+			status = "partial"
+		}
+		_ = record.Trace("collect_context", status, agentruntime.TraceOptions{
+			Tool: "repocontext", OutputRef: "evidence/context/pack.json",
+			Detail: fmt.Sprintf("%d 个相关文件", len(manifest.Results)),
+		})
 	}
 	if done != nil && !reproduced && !done.TimedOut {
 		warnings = append(warnings, "命令已通过，没有复现失败")

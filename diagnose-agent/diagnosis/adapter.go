@@ -28,6 +28,7 @@ func diagnosisAdapterPrompt(skill, symptom, runID string) string {
 - 证据目录：TAYAMA_ADAPTER_EVIDENCE/evidence
 - 业务仓副本：TAYAMA_ADAPTER_REPO
 - 先读取 evidence/candidates.json、evidence/analysis.md 或候选规则证据
+- 先读取 evidence/context/pack.json；按结果引用加载相关调用方、测试、配置和知识摘录，再按需查看业务仓
 - 如果业务仓存在 knowledge/README.md，按索引只加载当前失败相关的说明；源码、测试和本次证据优先
 
 ## 输出
