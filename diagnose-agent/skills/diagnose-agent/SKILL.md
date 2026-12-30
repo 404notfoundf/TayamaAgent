@@ -7,20 +7,23 @@ description: Diagnoses a local failure in the current business repository by col
 
 不直接改业务代码。`tayama-diagnose` 是在 `diagnose-agent/` 构建的 Go 可执行文件，应已加入 `PATH`。下文 `<repo>` 指业务仓根目录。
 
+当平台提示词声明你在隔离 Adapter 中运行，并要求把唯一 JSON 写入 `TAYAMA_ADAPTER_OUTPUT` 时，只按该提示词完成主诊断，不执行本文件下面的 CLI 编排，也不得自行执行、加载或自报 Harness Skill 与 Advisor。
+
 ## 步骤
 
 1. 确认失败现象，以及失败命令或日志路径至少一项。都没有就问用户，不要猜。
    程序默认不会执行失败命令。先说明命令是否可能有副作用并询问用户；只有用户明确同意后，才在 `collect` 中加 `--confirm-command`。没有确认时省略该参数，工具会记录拒绝并改用日志快照。
    如果 `<repo>/knowledge/README.md` 存在，先按索引读取与失败模块相关的说明。知识库只是上下文，源码、测试和本次失败证据优先；发现说明过期时记录下来，不要在诊断中直接改写知识。
-2. 采集前实际加载 `diagnosing-bugs` Skill，按它的红绿反馈循环原则确定要复现的失败信号和复验命令，再采集：
+2. 确认失败命令或日志后运行采集：
    `tayama-diagnose collect --repo-root "<repo>" --symptom "..." --command "..." --confirm-command`
    只有日志时，用 `--log-path <路径>` 代替 `--command`，不要传 `--confirm-command`。
-3. 读取采集结果中的 `harness.required`。必须实际执行其中每个 Skill；出现 `performance-toolkit` 时必须先采集 CPU、内存、延迟或超时的数据，再给性能结论。只有需要外部事实或来源时才使用 `research`。把调用名称、版本和本次产物写入结论的 `harness_calls`。
+3. 采集结果通过 `harness.required` 声明必需 Skill。主诊断只填写根因、候选和修复建议；正式入口会为每个必需 Skill 启动独立隔离 Runner，出现 `performance-toolkit` 时由该 Runner 核对 CPU、内存、延迟或超时证据。主模型必须提交空的 `harness_calls`，不得自行加载或冒充 Harness 执行。
 4. 状态为 `NOT_RUN` 时，把原因告诉用户并停止。
 5. 按 本文件同目录的 `analysis.md` 复核 `runs/<run_id>/evidence/`，写出结论文件 `runs/<run_id>/evidence/analysis-draft.json`。
 6. 需要改代码时，把 unified diff 写到 `runs/<run_id>/evidence/patch-draft.diff`，不要改工作区。
-7. 提交：
-   `tayama-diagnose analyze --repo-root "<repo>" --run-id <run_id> --file <结论文件> [--patch <diff 文件>]`
+7. 通过正式入口在现采集运行上执行隔离主诊断、平台 Harness、按需 Advisor 并提交：
+   `tayama-diagnose analyze-agent --repo-root "<repo>" --run-id <run_id> --runner <Agent执行器> [--runner-arg <参数>]`
+   `analyze --file` 仅保留为显式 offline/外部产物兼容入口；它不会生成平台 Harness 账本，不能作为真实隔离执行证据。
    返回 `PARTIAL` 时按原因补全。证据确实不足就保留 `unverified`。
 8. 把 `card.md` 的内容告诉用户。
 
@@ -40,13 +43,7 @@ description: Diagnoses a local failure in the current business repository by col
     "summary": "换算后再计算",
     "verify_command": "python -m unittest discover -s tests"
   },
-  "harness_calls": [
-    {
-      "name": "diagnosing-bugs",
-      "version": "sha256:<实际 SKILL.md 哈希>",
-      "artifact": "红绿循环：失败命令、复现信号、修复后复验结果"
-    }
-  ],
+  "harness_calls": [],
   "model": {
     "provider": "实际提供方，未知写 unrecorded",
     "name": "实际模型名称，未知写 unrecorded",
@@ -59,7 +56,7 @@ description: Diagnoses a local failure in the current business repository by col
 
 `candidates` 必须覆盖每一条候选，`verdict` 取 `confirmed`、`corrected` 或 `rejected`。
 
-`harness_calls` 必须记录本次真实执行的 Harness Skill。`version` 填写对应 `SKILL.md` 文件内容的 SHA-256，格式为 `sha256:<64 位小写十六进制>`；可在本机用 `sha256sum <SKILL.md>` 或 PowerShell `Get-FileHash <SKILL.md> -Algorithm SHA256` 计算。`artifact` 写本次 Skill 实际产出的精简结论，不能复制模板冒充执行。程序会脱敏后保存产物、引用和哈希，并写入 Trace。
+主模型提交的 `harness_calls` 必须为空数组。平台从 `TAYAMA_SKILL_HOME` 或受信用户 Skill 目录选择可信 `SKILL.md`，为每个必需 Skill 启动独立隔离 Runner，并把版本、产物、响应摘要、模型、耗时和成本写入 `evidence/harness/platform.json`。模型伪造的调用会转入 `model_harness_calls` 并使结果保持 `PARTIAL`。只有离线兼容入口 `analyze --file` 可以直接记录外部产物，但它不代表平台执行。
 
 `confirmed` 必须同时引用失败日志或命令输出、`source/` 或 `config/` 定位证据，并至少保留一条同证据上的 `confirmed` 或 `corrected` 候选。只有源码位置、只有日志，或没有候选支持时使用 `likely`；程序会拒绝把这类结论保留为 `confirmed`。
 
