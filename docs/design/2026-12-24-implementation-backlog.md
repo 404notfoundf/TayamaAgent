@@ -203,7 +203,7 @@ GitHub Actions 适配层已接入为仓库内复合 Action：按版本下载并�
 - [x] 默认导出已脱敏的运行元数据、步骤状态和证据引用，原始源码、日志和模型输入仍受现有保留策略控制。
 - [x] 导出失败不改变诊断、门禁或工作流结论，本地 `runs/` 仍是事实来源。
 
-实现：共享 `platform/observability` 在诊断、门禁和工作流二进制完成后按标准 `OTEL_EXPORTER_OTLP_*` 环境变量发送 OTLP/HTTP JSON。内容采用白名单投影并再次脱敏，只包含运行元数据、步骤状态、工具名和相对证据引用；Langfuse v4 使用 trace、user、session、tags、metadata 与 observation 属性映射。`evidence/trace-export.json` 记录结果摘要、Trace ID、Span 数、HTTP 状态和脱敏错误；超时、非 2xx、响应损坏和部分拒绝都只记导出失败，不改原结果、事实 Trace 或退出码。
+实现：共享 `platform/observability` 在诊断、门禁和工作流二进制完成后按标准 `OTEL_EXPORTER_OTLP_*` 环境变量发送 OTLP/HTTP JSON。内容采用白名单投影并再次脱敏，只包含运行元数据、步骤状态、工具名和相对证据引用；Langfuse v4 使用 trace、user、session、tags、metadata 与 observation 属性映射。`evidence/trace-export.json` 记录结果摘要、Trace ID、Span 数、HTTP 状态和脱敏错误；超时、非 2xx、响应损坏和部分拒绝都只记导出失败，不改原结果、事实 Trace 或退出码。`tayama-workflow observability status` 提供只读配置和最近运行汇总，默认 50 个、最大 500 个，区分 `ok`、`failed`、`missing`、`not_configured` 与 `invalid`；未配置端点不产生假失败，结果不输出 endpoint、请求头或原始错误文本，损坏及超限报告记 `invalid`。
 
 进入条件：多个使用者需要跨机器查看运行，或本地记录已无法满足故障定位。验收：一个 `run_id` 可以在集中平台定位步骤，也能回到原始业务仓证据。
 
@@ -213,7 +213,7 @@ GitHub Actions 适配层已接入为仓库内复合 Action：按版本下载并�
 - [x] 洞察结果只用于发现知识缺口和规则改进，不直接修改规则、期望答案或知识库。
 - [x] 评分趋势复用现有不可变回测历史，不另建一套来源不明的统计口径。
 
-实现：`platform/insights` 和 `tayama-workflow insights` 提供默认关闭的会话归档与只读洞察报告。归档必须显式传入 `--consent`，输入为严格 JSON；补充知识、要求重做和确认有效三类信号由用户人工标注且只能指向用户消息。原始对话按现有规则脱敏后写入 `knowledge` 运行的 `evidence/session.json`，消息引用的来源运行需要通过存在性和完整性校验。报告只读取已同意归档和现有不可变回测历史，输出新的 `knowledge` 运行与 `evidence/report.json`，不修改知识库、规则、提示词或期望答案。归档、报告及其来源运行由统一 `reference_run_ids` 引用保护，并由 `knowledge prune` 管理保留。
+实现：`platform/insights` 和 `tayama-workflow insights` 提供默认关闭的会话归档与只读洞察报告。归档必须显式传入 `--consent`，输入为严格 JSON；补充知识、要求重做和确认有效三类信号由用户人工标注且只能指向用户消息。原始对话按现有规则脱敏后写入 `knowledge` 运行的 `evidence/session.json`，消息引用的来源运行需要通过存在性和完整性校验。报告只读取已同意归档和现有不可变回测历史，输出新的 `knowledge` 运行与 `evidence/report.json`，不修改知识库、规则、提示词或期望答案。归档、报告及其来源运行由统一 `reference_run_ids` 引用保护，并由 `knowledge prune` 管理保留；从引用校验到新运行完成都处于同一运行引用事务，避免并发清理制造悬空引用。归档读取按最新知识运行优先，`--max-archives` 默认 200、最大 1000，实际限制检查的知识运行总数，非归档运行也计数；报告记录扫描截断、覆盖量、唯一会话、有信号会话和多版本会话，并以 `usable` 或 `insufficient` 说明数据是否仅可观察，避免把少量样本表述为统计充分。
 
 进入条件：已有足够多经同意归档的会话，并能证明本地运行记录不足以支持改进。验收：每条结论都能回指脱敏后的会话片段和运行记录。当前已完成采集、保留和报告机制，实际采用仍以积累到有效同意归档为前提。
 
@@ -225,7 +225,7 @@ GitHub Actions 适配层已接入为仓库内复合 Action：按版本下载并�
 
 进入条件：现有 Case 表明高风险判断需要第二意见，且能测出误报或漏报收益。验收：默认流程不承担额外模型调用，触发条件、成本和第二意见对结论的影响都可回看。
 
-实现：共享 `platform/harness` 为 `harness_calls` 增加可选 Advisor 元数据，要求 `role=advisor`、实际 Skill 版本、触发原因、`ok|timeout|failed` 和 `duration_ms`；成功调用必须保存产物，失败或超时需要脱敏错误。门禁只扫描本次路径和新增行中的事务、幂等、金额、鉴权风险，并支持 `admission --advisor` 的用户显式请求；诊断只在 `likely` 或提交两份同次运行冲突证据时开放根因 Advisor。程序不会主动启动额外模型，只把触发项交给现有外部 Agent 执行器。结果中的 `advisor` 明确记录 `recorded_only_does_not_change_verdict`，缺失时保留原状态为待补充，超时或失败也不改写诊断 confidence 或门禁状态。回测按 Case 和整份报告汇总已记录 Advisor 的触发率、状态、调用数、耗时与触发原因，并写入基线差异和历史趋势；缺失字段保持未知，不计作未触发。2026-12-30 已用 `offerforge-status-boundary` 在 DeepSeek 上完成真实前后对照：基线 `bt-f838eaa4d75cf91ebbcb` 未触发，显式请求报告 `bt-2aab0338b9cd7f0c8906` 实际调用 `arch-review`；两者均为 `BLOCKED`、五档分 1、零漏报和零误报，Advisor 只留痕不改判。由于尚未测出质量收益，默认关闭策略不变，详见 [DeepSeek 闭环验收](../validation/2026-12-30-deepseek-closeout.md)。
+实现：共享 `platform/harness` 为 `harness_calls` 增加可选 Advisor 元数据，要求 `role=advisor`、实际 Skill 版本、触发原因、`ok|timeout|failed` 和 `duration_ms`；成功调用必须保存产物，失败或超时需要脱敏错误。门禁只扫描本次路径和新增行中的事务、幂等、金额、鉴权风险，并支持 `admission --advisor` 的用户显式请求；诊断只在 `likely` 或提交两份同次运行冲突证据时开放根因 Advisor。程序不会主动启动额外模型，只把触发项交给现有外部 Agent 执行器。结果中的 `advisor` 明确记录 `recorded_only_does_not_change_verdict`，缺失时保留原状态为待补充，超时或失败也不改写诊断 confidence 或门禁状态。回测从最终 `harness_calls` 保存 Skill、版本、触发原因、状态、耗时、产物引用与摘要，按实际调用计算 `attempted_runs` 和 `attempt_rate`，并汇总状态、耗时、成本、触发原因及基线差异；缺失字段保持未知。受控质量比较要求双方真实且可评分，数据集、版本、实验配置一致，逐次运行编号和评分覆盖对齐，每次实际 Agent 与评分模型身份一致，基线没有实际或待完成 Advisor 调用，候选全部运行成功完成且调用明细齐全，才输出五档分、稳定性、成功率、误报漏报、证据使用、复核需求、耗时及成本的 `quality_change`；其余情况列出不可比较原因。2026-12-30 已用 `offerforge-status-boundary` 在 DeepSeek 上完成真实前后对照：基线 `bt-f838eaa4d75cf91ebbcb` 未触发，显式请求报告 `bt-2aab0338b9cd7f0c8906` 实际调用 `arch-review`；两者均为 `BLOCKED`、五档分 1、零漏报和零误报，Advisor 只留痕不改判。该样本没有质量收益，默认关闭策略不变；新的受控比较用于后续取得足量样本后再判断收益，详见 [DeepSeek 闭环验收](../validation/2026-12-30-deepseek-closeout.md)。
 
 ### 当前不拆成独立 Agent
 
@@ -267,5 +267,6 @@ GitHub Actions 适配层已接入为仓库内复合 Action：按版本下载并�
 5. P1-1 至 P1-4。加强语义校验、Harness 复用和长期运维。
 6. P2-1 的本地命令、交接和退出码已完成。下一步选择第二个业务仓并补 Linux 实跑，再接一个具体托管平台。
 7. P2-2 已完成。只在已经使用知识库映射的业务仓启用 `knowledge_policy: block`。
-8. P2-3、P2-4 已完成。会话归档默认关闭；实际洞察只在出现会话治理需求并取得用户同意归档后运行。
-9. P2-5 契约已完成，默认仍不额外调用。后续用高风险 Case 回测判断第二意见能否降低误报或漏报，再决定是否扩大触发范围。
+8. P2-3、P2-4 已完成，并补齐导出状态巡检、归档扫描边界、覆盖量和数据充分性。会话归档默认关闭；实际洞察只在出现会话治理需求并取得用户同意归档后运行。
+9. P2-5 契约和受控效果比较已完成，默认仍不额外调用。后续用高风险 Case 回测积累样本，判断第二意见能否降低误报或漏报，再决定是否扩大触发范围。
+10. 仓库上下文已由共享 `platform/repocontext` 接入诊断和门禁，并限制目录枚举、文件身份去重、私钥区段遮盖及摘录截断元数据。后续只有真实业务仓表明结果召回不足时，再调整排序、词项或上限；不引入向量库和常驻索引。

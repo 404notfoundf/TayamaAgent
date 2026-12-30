@@ -133,13 +133,14 @@ tayama-workflow insights archive --repo-root . \
 
 tayama-workflow insights report --repo-root . \
   [--history-dir <回测历史目录>] \
+  [--max-archives 200] \
   [--case diagnose:<Case>] \
   [--case gate:<Case>]
 ```
 
 可用信号只有 `supplement_knowledge`、`redo_requested` 和 `result_confirmed`，并且只能指向 `user` 消息。程序不会通过关键词猜测信号。输入使用严格 JSON，会话文件上限为 8 MiB，每条消息和信号都有限量；消息带 `run_id` 时，归档会校验来源运行存在且完整性通过。归档证据先脱敏再写入一次 `knowledge` 运行的 `evidence/session.json`。
 
-洞察报告只汇总有同意记录的归档，以及通过 `--case` 指定的现有不可变回测历史。每次报告创建新的 `knowledge` 运行并保存 `evidence/report.json`，每条发现都回指归档运行中的消息和可选来源运行。报告不会修改知识库、规则、提示词或期望答案。归档和报告沿用知识运行保留策略，默认只预演：
+洞察报告只汇总有同意记录的归档，以及通过 `--case` 指定的现有不可变回测历史。`--max-archives` 默认检查 200 个，最大 1000 个，按最新知识运行优先；报告会标出是否截断、覆盖量、唯一会话、有信号会话和多版本会话，并给出 `data_sufficiency`。每次报告创建新的 `knowledge` 运行并保存 `evidence/report.json`，每条发现都回指归档运行中的消息和可选来源运行。报告不会修改知识库、规则、提示词或期望答案。归档和报告沿用知识运行保留策略，默认只预演：
 
 ```sh
 tayama-workflow knowledge prune --repo-root . --keep 20
@@ -172,6 +173,14 @@ tayama-gate admission --repo-root . --baseline main
 默认只导出应用、需求、分支、触发人、工作流、Agent/规则/Skill/模型版本等白名单元数据，以及 Trace 步骤状态、工具名和相对证据引用。仓库根路径、Trace `detail`、源码文件、日志正文、模型输入和模型参数不会导出。导出结果写入运行目录的 `evidence/trace-export.json`，包含原结果摘要、Trace ID、Span 数量和 HTTP 状态。
 
 导出使用 10 秒超时、4 MiB 请求上限和 1 MiB 响应上限。远端超时、返回非 2xx、响应损坏或 OTLP `partialSuccess` 有拒绝项时只记录导出失败。`result.json`、事实 Trace、运行退出码和本地完整性清单中的原有证据内容保持不变，本地 `runs/` 仍是事实来源。删除相关 `OTEL_*` 环境变量即可关闭导出。
+
+可以只读查看当前配置和最近运行的导出状态：
+
+```sh
+tayama-workflow observability status --repo-root . --limit 50
+```
+
+`--limit` 可设为 1 到 500，默认 50。输出分别统计 `ok`、`failed`、`missing`、`not_configured` 和 `invalid`；未配置端点时，无导出报告的运行记为 `not_configured`。命令不会显示 endpoint、请求头或导出报告中的原始错误文本，报告损坏、字段缺失或超过 64 KiB 会记为 `invalid`。
 
 ## 版本与校验
 
