@@ -52,6 +52,23 @@ type archiveScan struct {
 	sessionsWithSignals     int
 }
 
+type modelAggregate struct {
+	Provider     string
+	Name         string
+	Version      string
+	SessionCount int
+}
+
+type metricsAggregate struct {
+	sessionsWithMetrics int
+	models              map[string]*modelAggregate
+	usage               SessionUsage
+	toolCalls           int
+	toolNames           map[string]int
+	turns               int64
+	durationMS          int64
+}
+
 var signalRecommendations = map[string]string{
 	"supplement_knowledge": "review_for_knowledge_update",
 	"redo_requested":       "review_rule_or_skill",
@@ -141,9 +158,19 @@ func Report(repoRoot string, options ReportOptions) (map[string]any, error) {
 					finding["source_run_id"] = message.RunID
 					finding["source_run_ref"] = "runs/" + message.RunID
 				}
+				if archive.session.Metrics != nil {
+					metrics := archive.session.Metrics
+					finding["session_model"] = metrics.Model
+					finding["session_token_usage"] = metrics.Usage
+					finding["session_turns"] = metrics.Turns
+					finding["session_duration_ms"] = metrics.DurationMS
+					finding["session_tool_calls"] = metrics.ToolCalls
+				}
 				findings = append(findings, finding)
 			}
 		}
+		metricsSummary := summarizeSessionMetrics(archives)
+		sessionsWithMetrics := contracts.IntValue(metricsSummary["sessions_with_metrics"])
 		status := "PASS"
 		if len(issues) > 0 {
 			status = "PARTIAL"
@@ -174,6 +201,7 @@ func Report(repoRoot string, options ReportOptions) (map[string]any, error) {
 			"truncated":         scan.truncated,
 			"archive_count":     len(archives),
 			"signal_counts":     counts,
+			"session_metrics":   metricsSummary,
 			"findings":          findings,
 			"score_histories":   scoreHistories,
 			"issues":            issues,
@@ -186,6 +214,7 @@ func Report(repoRoot string, options ReportOptions) (map[string]any, error) {
 				"unique_session_count":      scan.uniqueSessions,
 				"multiple_version_sessions": scan.multipleVersionSessions,
 				"sessions_with_signals":     scan.sessionsWithSignals,
+				"sessions_with_metrics":     sessionsWithMetrics,
 			},
 			"data_sufficiency": map[string]any{
 				"status":  suffStatus,
@@ -212,6 +241,68 @@ func Report(repoRoot string, options ReportOptions) (map[string]any, error) {
 			Path: "evidence/report.json", Data: evidenceBody, Mode: 0o644,
 		}})
 	})
+}
+
+func summarizeSessionMetrics(archives []archivedSession) map[string]any {
+	aggregate := metricsAggregate{
+		models:    map[string]*modelAggregate{},
+		toolNames: map[string]int{},
+	}
+	for _, archive := range archives {
+		metrics := archive.session.Metrics
+		if metrics == nil {
+			continue
+		}
+		aggregate.sessionsWithMetrics++
+		key := metrics.Model.Provider + "\x00" + metrics.Model.Name + "\x00" + metrics.Model.Version
+		model := aggregate.models[key]
+		if model == nil {
+			model = &modelAggregate{
+				Provider: metrics.Model.Provider,
+				Name:     metrics.Model.Name,
+				Version:  metrics.Model.Version,
+			}
+			aggregate.models[key] = model
+		}
+		model.SessionCount++
+		aggregate.usage.InputTokens += metrics.Usage.InputTokens
+		aggregate.usage.OutputTokens += metrics.Usage.OutputTokens
+		aggregate.usage.CacheReadTokens += metrics.Usage.CacheReadTokens
+		aggregate.usage.CacheWriteTokens += metrics.Usage.CacheWriteTokens
+		aggregate.usage.ReasoningTokens += metrics.Usage.ReasoningTokens
+		aggregate.usage.TotalTokens += metrics.Usage.TotalTokens
+		aggregate.toolCalls += metrics.ToolCalls
+		aggregate.turns += metrics.Turns
+		aggregate.durationMS += metrics.DurationMS
+		for _, name := range metrics.ToolNames {
+			aggregate.toolNames[name]++
+		}
+	}
+	keys := make([]string, 0, len(aggregate.models))
+	for key := range aggregate.models {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	models := make([]map[string]any, 0, len(keys))
+	for _, key := range keys {
+		model := aggregate.models[key]
+		models = append(models, map[string]any{
+			"provider":      model.Provider,
+			"name":          model.Name,
+			"version":       model.Version,
+			"session_count": model.SessionCount,
+		})
+	}
+	return map[string]any{
+		"sessions_with_metrics":    aggregate.sessionsWithMetrics,
+		"sessions_without_metrics": len(archives) - aggregate.sessionsWithMetrics,
+		"models":                   models,
+		"token_usage":              aggregate.usage,
+		"tool_calls":               aggregate.toolCalls,
+		"tool_names":               aggregate.toolNames,
+		"turns":                    aggregate.turns,
+		"duration_ms":              aggregate.durationMS,
+	}
 }
 
 func loadArchivedSessions(root string, maxArchives int) (archiveScan, error) {

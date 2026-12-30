@@ -79,7 +79,9 @@ tayama-workflow knowledge apply \
 
 ## 对话回写
 
-会话提炼步骤提供结论、证据和候选内容。证据可以引用会话行号（`session#L12`）或业务仓文件（`src/billing.py#L8`）：
+对话回写有两种入口。已有候选时，用 `--proposal` 让平台只做证据、冲突、凭据和哈希校验；没有候选时，`distill` 会通过受信且隔离的通用 Runner 生成候选，再执行同一套校验。Codex 与 Cursor 是随包的两个可选适配器。无论哪种入口都只返回待确认候选，只有后续显式 `apply` 才会修改知识文件。
+
+候选证据可以引用会话行号（`session#L12`）或业务仓文件（`src/billing.py#L8`）：
 
 ```json
 {
@@ -101,14 +103,32 @@ tayama-workflow knowledge apply \
 ```
 
 ```sh
+# 已有候选：只校验并生成统一 patch
 tayama-workflow knowledge distill \
   --repo-root . \
   --session runs/session.md \
   --proposal runs/knowledge/distill-candidate.json \
   --output runs/knowledge/distill-proposal.json
+
+# 没有候选：由受信 Runner 在隔离副本中自动生成
+tayama-workflow knowledge distill \
+  --repo-root . \
+  --session runs/session.md \
+  --runner <可信 Runner，可省略以自动发现> \
+  [--runner-arg <参数> ...] \
+  [--skill-file <受信 SKILL.md>] \
+  [--trusted-skill <受信 Harness Skill> ...] \
+  [--timeout-seconds 900] \
+  --output runs/knowledge/distill-generated.json
 ```
 
-平台校验证据行号、重复结论、同一 topic 的冲突和不可信目标。没有可靠结论时返回 `no_change`，不会修改知识库。
+自动生成会复制业务仓到隔离目录，跳过 `.git`、`.cursor`、`.agents` 和 `.codex`，不会让候选仓内的规则或 Skill 进入模型上下文。Runner 通过 stdin 读取提示词，提示词中的会话按现有凭据规则脱敏；生成前后还会比较会话摘要，生成期间会话变化时拒绝使用过期候选。模型只能返回 `knowledge/` 下 Markdown 的 `content`，最终补丁和文件哈希由平台生成。
+
+`--runner-arg` 可重复；只记录参数个数与 SHA-256 摘要，原始参数值不写入运行输入。`--trusted-skill` 可重复，由现有 Adapter 从 `TAYAMA_SKILL_HOME/skills/<name>/SKILL.md` 或显式受信源复制到隔离目录，绝不从业务仓查找。`TAYAMA_AGENT_MODEL` 经环境白名单传给 Runner，用来固定本轮模型，实际模型必须与请求一致并以可信 Runner 遥测为准。
+
+候选结果的 `generation` 记录实际 Runner 文件名、Skill 来源与哈希、超时、真实模型身份、Token 用量、工具调用、耗时、成本是否已知以及 `evidence/adapter/runner-telemetry.json` 证据引用；旧运行仍可读取 `cursor-telemetry.json`。Runner 不提供可信美元计价时，`cost_known` 为 `false`，不会把自报的 0 当作真实成本。模型声称的 `no_change`、`needs_human` 或 `update` 与实际 patch 冲突时，结果会强制进入 `NEEDS_HUMAN`。
+
+平台继续校验证据行号、重复结论、同一 topic 的冲突、凭据和不可信目标。没有可靠结论时返回 `no_change`，不会修改知识库。
 
 ## 运行记录与清理
 

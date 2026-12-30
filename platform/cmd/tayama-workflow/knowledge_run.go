@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -13,6 +14,19 @@ import (
 	"tayamaagent.local/platform/knowledge"
 	agentruntime "tayamaagent.local/platform/runtime"
 )
+
+type knowledgeListFlag []string
+
+const maxKnowledgeSkillSummaryBytes = 4 << 20
+
+func (values *knowledgeListFlag) String() string {
+	return strings.Join(*values, ",")
+}
+
+func (values *knowledgeListFlag) Set(value string) error {
+	*values = append(*values, value)
+	return nil
+}
 
 func runKnowledge(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -56,6 +70,13 @@ func runKnowledge(args []string, stdout, stderr io.Writer) int {
 	case "distill":
 		session := flags.String("session", "", "")
 		proposalFile := flags.String("proposal", "", "")
+		runner := flags.String("runner", "", "")
+		skillFile := flags.String("skill-file", "", "")
+		timeoutSeconds := flags.Float64("timeout-seconds", 900, "")
+		runnerArgs := knowledgeListFlag{}
+		trustedSkills := knowledgeListFlag{}
+		flags.Var(&runnerArgs, "runner-arg", "")
+		flags.Var(&trustedSkills, "trusted-skill", "")
 		if err := flags.Parse(args[1:]); err != nil {
 			return 2
 		}
@@ -63,16 +84,37 @@ func runKnowledge(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "缺少 --session，或存在多余参数")
 			return 2
 		}
+		if len(runnerArgs) > 0 && strings.TrimSpace(*runner) == "" {
+			fmt.Fprintln(stderr, "错误：指定 --runner-arg 时必须同时指定 --runner")
+			return 2
+		}
+		if *timeoutSeconds < 1 || *timeoutSeconds > 3600 {
+			fmt.Fprintln(stderr, "错误：--timeout-seconds 必须在 1 到 3600 之间")
+			return 2
+		}
+		if strings.TrimSpace(*proposalFile) != "" &&
+			(strings.TrimSpace(*runner) != "" || len(runnerArgs) > 0 ||
+				strings.TrimSpace(*skillFile) != "" || len(trustedSkills) > 0) {
+			fmt.Fprintln(stderr, "错误：--proposal 与 Runner 候选生成参数不能同时使用")
+			return 2
+		}
 		payload := map[string]any{}
 		addKnowledgeValue(payload, "session_path", *session)
 		addKnowledgeValue(payload, "proposal_path", *proposalFile)
-		return recordKnowledgeResult(*repo, action, payload, *outputFile, func() (knowledge.Result, error) {
-			proposal, err := loadOptionalProposal(*proposalFile)
-			if err != nil {
-				return knowledge.Result{}, err
-			}
-			return knowledge.Distill(*repo, *session, proposal)
-		}, stdout, stderr)
+		if strings.TrimSpace(*proposalFile) == "" {
+			payload["generator"] = knowledgeGenerationInput(
+				*runner, runnerArgs, *skillFile, trustedSkills, *timeoutSeconds,
+			)
+		}
+		return recordKnowledgeDistill(
+			*repo, *session, *proposalFile, *outputFile,
+			knowledge.GeneratorOptions{
+				Runner: *runner, RunnerArgs: append([]string(nil), runnerArgs...),
+				SkillFile: *skillFile, TrustedSkills: append([]string(nil), trustedSkills...),
+				TimeoutSeconds: *timeoutSeconds,
+			},
+			payload, stdout, stderr,
+		)
 	case "health":
 		if err := flags.Parse(args[1:]); err != nil {
 			return 2
@@ -137,6 +179,121 @@ func loadOptionalProposal(path string) (*knowledge.Proposal, error) {
 		return nil, err
 	}
 	return &proposal, nil
+}
+
+func recordKnowledgeDistill(
+	repoRoot, sessionPath, proposalFile, outputFile string,
+	generator knowledge.GeneratorOptions,
+	payload map[string]any,
+	stdout, stderr io.Writer,
+) int {
+	if err := recoverPendingKnowledgeApplication(repoRoot); err != nil {
+		fmt.Fprintln(stderr, "错误："+err.Error())
+		return 2
+	}
+	root, run, err := startKnowledgeRun(repoRoot, knowledge.ActionDistill, payload)
+	if err != nil {
+		fmt.Fprintln(stderr, "错误："+err.Error())
+		return 2
+	}
+	proposal, err := loadOptionalProposal(proposalFile)
+	if err != nil {
+		return knowledgeFailure(run, knowledge.ActionDistill, err, stderr)
+	}
+	options := knowledge.DistillOptions{Proposal: proposal}
+	if proposal == nil {
+		generator.RunID = run.RunID
+		generator.RunDir = run.Path
+		generator.EvidenceDir = run.Evidence
+		options.Generator = &generator
+	}
+	result, _, err := knowledge.DistillWithOptions(root, sessionPath, options)
+	if err != nil {
+		return knowledgeFailure(run, knowledge.ActionDistill, err, stderr)
+	}
+	result.RunID = run.RunID
+	finished, err := finishKnowledgeRun(
+		run, knowledge.ActionDistill, "evidence/proposal.json", result,
+	)
+	if err != nil {
+		fmt.Fprintln(stderr, "错误："+err.Error())
+		return 2
+	}
+	if outputFile != "" {
+		if err := contracts.WriteRedactedJSON(outputFile, result); err != nil {
+			fmt.Fprintf(stderr, "错误：%v（运行记录已保存：%s）\n", err, run.RunID)
+			return 2
+		}
+		return 0
+	}
+	return writeJSONValue(finished, "", stdout, stderr)
+}
+
+func knowledgeGenerationInput(
+	runner string,
+	runnerArgs []string,
+	skillFile string,
+	trustedSkills []string,
+	timeoutSeconds float64,
+) map[string]any {
+	runnerName := requestedRunnerName(runner)
+	summary := map[string]any{
+		"runner":            runnerName,
+		"runner_args_count": len(runnerArgs),
+		"skill_source":      "builtin",
+		"timeout_seconds":   timeoutSeconds,
+	}
+	effectiveArgs := append([]string(nil), runnerArgs...)
+	if len(effectiveArgs) > 0 {
+		summary["runner_args_source"] = "cli"
+	} else if runnerName != "auto" {
+		if raw := strings.TrimSpace(os.Getenv("TAYAMA_AGENT_RUNNER_ARGS")); raw != "" {
+			if err := json.Unmarshal([]byte(raw), &effectiveArgs); err == nil {
+				summary["runner_args_source"] = "environment"
+			}
+		}
+	}
+	if len(effectiveArgs) > 0 {
+		summary["runner_args_count"] = len(effectiveArgs)
+		summary["runner_args_sha256"] = knowledgeArgumentsDigest(effectiveArgs)
+	}
+	if len(trustedSkills) > 0 {
+		summary["trusted_skills"] = append([]string(nil), trustedSkills...)
+	}
+	if skill := strings.TrimSpace(skillFile); skill != "" {
+		summary["skill_source"] = "file"
+		summary["skill_file"] = skill
+		if info, err := os.Lstat(skill); err == nil &&
+			info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() &&
+			filepath.Base(skill) == "SKILL.md" && info.Size() <= maxKnowledgeSkillSummaryBytes {
+			if digest, digestErr := contracts.FileSHA256(skill); digestErr == nil {
+				summary["skill_sha256"] = digest
+			}
+		}
+	}
+	if model := strings.TrimSpace(os.Getenv("TAYAMA_AGENT_MODEL")); model != "" {
+		summary["requested_model"] = model
+	}
+	return summary
+}
+
+func requestedRunnerName(explicit string) string {
+	runner := strings.TrimSpace(explicit)
+	if runner == "" {
+		runner = strings.TrimSpace(os.Getenv("TAYAMA_AGENT_RUNNER"))
+	}
+	if runner == "" {
+		return "auto"
+	}
+	return filepath.Base(filepath.Clean(runner))
+}
+
+func knowledgeArgumentsDigest(args []string) string {
+	body, err := json.Marshal(args)
+	if err != nil {
+		return contracts.SHA256Bytes([]byte(strings.Join(args, "\x00")))
+	}
+	return contracts.SHA256Bytes(body)
 }
 
 func recordKnowledgeResult(repoRoot, action string, payload map[string]any, outputFile string,
