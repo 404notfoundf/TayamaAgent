@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/sys/windows"
+
 	"tayamaagent.local/platform/contracts"
 )
 
@@ -137,6 +139,60 @@ func TestWindowsReadRootsRejectBroadDirectories(t *testing.T) {
 	if _, err := windowsReadRootsForProcess([]string{filepath.VolumeName(root) + `\`}); err == nil {
 		t.Fatal("卷根目录不应被授予只读访问")
 	}
+}
+
+func TestWindowsPathBoundariesRecognizeShortPathAliases(t *testing.T) {
+	longTemp := windowsLongPath(t, os.TempDir())
+	if strings.EqualFold(longTemp, os.TempDir()) {
+		t.Skip("当前卷未为临时目录提供不同的长短路径名")
+	}
+	if !windowsBroadReadRoot(longTemp) {
+		t.Fatalf("Temp 长路径未与短路径保护项匹配：%s", longTemp)
+	}
+
+	root := windowsLongPath(t, t.TempDir())
+	shortRoot := windowsShortPath(t, root)
+	if strings.EqualFold(shortRoot, root) {
+		t.Skip("当前卷未为测试目录生成 8.3 短路径别名")
+	}
+	child := filepath.Join(shortRoot, "nested")
+	if err := os.MkdirAll(child, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if within, err := pathWithin(root, child); err != nil || !within {
+		t.Fatalf("短路径子目录未识别为 root 内部：within=%t err=%v", within, err)
+	}
+	if within, err := pathWithin(child, root); err != nil || within {
+		t.Fatalf("短路径别名破坏了包含方向：within=%t err=%v", within, err)
+	}
+}
+
+func windowsShortPath(t *testing.T, path string) string {
+	t.Helper()
+	longPath, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buffer := make([]uint16, 32768)
+	length, err := windows.GetShortPathName(longPath, &buffer[0], uint32(len(buffer)))
+	if err != nil || length == 0 || int(length) >= len(buffer) {
+		t.Skipf("无法生成 Windows 短路径：%v", err)
+	}
+	return windows.UTF16ToString(buffer[:length])
+}
+
+func windowsLongPath(t *testing.T, path string) string {
+	t.Helper()
+	shortPath, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buffer := make([]uint16, 32768)
+	length, err := windows.GetLongPathName(shortPath, &buffer[0], uint32(len(buffer)))
+	if err != nil || length == 0 || int(length) >= len(buffer) {
+		t.Skipf("无法生成 Windows 长路径：%v", err)
+	}
+	return windows.UTF16ToString(buffer[:length])
 }
 
 func TestWindowsReadRootsRejectJunctionEscape(t *testing.T) {

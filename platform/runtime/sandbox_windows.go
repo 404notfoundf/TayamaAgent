@@ -570,11 +570,20 @@ func windowsBroadReadRoot(root string) bool {
 		if candidate == "" {
 			continue
 		}
-		if strings.EqualFold(clean, filepath.Clean(candidate)) {
+		if windowsSamePath(clean, candidate) {
 			return true
 		}
 	}
 	return false
+}
+
+func windowsSamePath(left, right string) bool {
+	if strings.EqualFold(filepath.Clean(left), filepath.Clean(right)) {
+		return true
+	}
+	leftInfo, leftErr := os.Stat(left)
+	rightInfo, rightErr := os.Stat(right)
+	return leftErr == nil && rightErr == nil && os.SameFile(leftInfo, rightInfo)
 }
 
 func validateIsolatedWritableRoot(root string) error {

@@ -70,7 +70,10 @@ func TestAdapterRunnerBinaryDiscoversCodexAndMountsReadOnlyRoot(t *testing.T) {
 			)
 		}
 	}
-	if mount := adapterReadRoot(resolved); mount != root {
+	mount := adapterReadRoot(resolved)
+	mountInfo, mountErr := os.Stat(mount)
+	rootInfo, rootErr := os.Stat(root)
+	if mountErr != nil || rootErr != nil || !os.SameFile(mountInfo, rootInfo) {
 		t.Fatalf("Codex 可执行文件没有映射到安装根只读挂载：got %q want %q", mount, root)
 	}
 

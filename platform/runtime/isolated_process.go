@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 )
 
@@ -117,6 +118,25 @@ func pathWithin(directory, target string) (bool, error) {
 	if err != nil {
 		return false, nil
 	}
-	return relative == "." || relative != ".." &&
-		!strings.HasPrefix(relative, ".."+string(filepath.Separator)), nil
+	if relative == "." || relative != ".." &&
+		!strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return true, nil
+	}
+	if goruntime.GOOS != "windows" {
+		return false, nil
+	}
+	directoryInfo, err := os.Stat(directory)
+	if err != nil {
+		return false, nil
+	}
+	for current := target; ; current = filepath.Dir(current) {
+		currentInfo, err := os.Stat(current)
+		if err == nil && os.SameFile(directoryInfo, currentInfo) {
+			return true, nil
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return false, nil
+		}
+	}
 }
