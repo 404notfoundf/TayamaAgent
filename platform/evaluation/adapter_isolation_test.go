@@ -113,10 +113,15 @@ func TestAdapterRunnerBinaryDiscoversCodexAndMountsReadOnlyRoot(t *testing.T) {
 			return "", errors.New("unexpected lookup")
 		},
 	)
-	if resolvedCustom != custom {
+	resolvedCustomInfo, resolvedCustomErr := os.Stat(resolvedCustom)
+	customInfo, customErr := os.Stat(custom)
+	if resolvedCustomErr != nil || customErr != nil ||
+		!os.SameFile(resolvedCustomInfo, customInfo) {
 		t.Fatalf("直接自定义 Runner 未作为执行器：got %q want %q", resolvedCustom, custom)
 	}
-	if mount := adapterReadRoot(resolvedCustom); mount != root {
+	mount = adapterReadRoot(resolvedCustom)
+	mountInfo, mountErr = os.Stat(mount)
+	if mountErr != nil || rootErr != nil || !os.SameFile(mountInfo, rootInfo) {
 		t.Fatalf("自定义 Runner 安装根没有进入只读挂载：got %q want %q", mount, root)
 	}
 	customEnvironment := adapterIsolationEnvironmentWithRunner(
