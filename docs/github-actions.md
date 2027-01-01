@@ -18,7 +18,7 @@
 
 四个模板统一指向本次通用 Runner 能力对应的 `v0.1.4`（`version: "0.1.4"`）。`v0.1.4` 尚未发布时这些模板不能直接运行；先完成该版本发布与回归校验，再把模板中的 Action ref、`version` 和所需仓库变量同步到实际已发布版本。不要退回 `v0.1.3`，该版本不包含 `operation=quality`、通用 Runner 凭据、`skill-home` 或 Codex 适配器。
 
-公共 Action 的模型输入与供应商无关：`agent-runner` 选择随包 `codex`、`cursor` 适配器或受信可执行文件，`agent-runner-args` 传入 JSON 参数数组，`skill-home` 指向仓库外 `<home>/skills/<name>/SKILL.md` 布局，`runner-api-key` 只映射为 `TAYAMA_RUNNER_API_KEY`，由所选适配器映射到自身需要的认证变量。`cursor-home` 和 `cursor-api-key` 保留为旧调用的兼容别名。调用模板通过仓库变量 `TAYAMA_AGENT_RUNNER` 选择 Runner，未设置时使用 `codex`。
+公共 Action 的模型输入与供应商无关：`agent-runner` 选择随包 `codex`、`claude` 适配器或受信可执行文件，`agent-runner-args` 传入 JSON 参数数组，`skill-home` 指向仓库外 `<home>/skills/<name>/SKILL.md` 布局，`runner-api-key` 只映射为 `TAYAMA_RUNNER_API_KEY`，由所选适配器映射到自身需要的认证变量。`runner-auth-file` 可显式传入本机 Codex 或 Claude 登录凭据文件，Runner 会复制到本次运行的临时配置目录。调用模板通过仓库变量 `TAYAMA_AGENT_RUNNER` 选择 Runner，未设置时使用 `codex`。Claude 模板另需设置 `TAYAMA_CLAUDE_CLI_VERSION`，Codex 模板使用 `TAYAMA_CODEX_CLI_VERSION`。
 
 ```text
 pull_request
@@ -81,14 +81,15 @@ Artifact 名固定为 `tayama-admission-<run_id>-<run_attempt>`，供后续最�
 | `TAYAMA_HARNESS_REPOSITORY` | 提供可信 Harness Skill 的仓库，格式为 `<owner>/<repository>` |
 | `TAYAMA_HARNESS_REF` | Harness 仓库的 40 位提交 SHA |
 | `TAYAMA_HARNESS_SKILL_ROOT` | 仓库内 Skill 根目录，例如 `.agents/skills`；工作流从该目录固定检出 `expert-reviewer`、`arch-review`、`security-audit`、`diagnosing-bugs`、`performance-toolkit`、`research` 和 `harness-quality` |
-| `TAYAMA_AGENT_RUNNER` | 可选，`codex`、`cursor` 或用户自行准备的可执行命令；模板默认使用 `codex` 适配器 |
+| `TAYAMA_AGENT_RUNNER` | 可选，`codex`、`claude` 或用户自行准备的可执行命令；模板默认使用 `codex` 适配器 |
 | `TAYAMA_CODEX_CLI_VERSION` | 使用随包 Codex 适配器时必填，指定精确的 `@openai/codex` 版本；模板只安装该固定版本并核对 `codex --version` |
+| `TAYAMA_CLAUDE_CLI_VERSION` | 使用随包 Claude 适配器时必填，指定精确的 Claude Code CLI 版本；模板只安装该固定版本并核对 `claude --version` |
 | `TAYAMA_AGENT_MODEL` | 固定的模型名；最终审查、隔离质量报告和发布回测会显式传给 Runner，并从受信遥测核验实际使用模型 |
 | `TAYAMA_ADVISOR_MODEL` | 可选，独立 Advisor 使用的固定模型名；未设置时沿用主模型。Action 的 `advisor-model` 输入可显式覆盖，非空值必须符合模型名格式 |
 | `TAYAMA_ARTIFACT_RETENTION_DAYS` | 可选，准入与最终审查 Artifact 保留天数，模板默认 30 |
 | `TAYAMA_DEPENDENCY_CACHE_DIR` | 可选，仓库外绝对清理路径；供准入依赖准备读取受信预置或已恢复缓存，不能由隔离步骤联网填充 |
 
-模板按固定 Harness 提交稀疏检出每个所需 Skill 的完整目录，并校验检出根位于临时仓库路径内、目录链没有符号链接、树内只包含普通文件和目录。校验通过后复制整套 Skill 到 Runner 临时目录中的 `TAYAMA_SKILL_HOME`，并再次校验目标树，随后删除仓库内的临时检出目录，避免 Harness 文件改变待审查提交的代码指纹。模型只能看到平台暂存的受信 Skill，业务仓内的 `.cursor/skills` 和 `.agents/skills` 不会进入模型运行环境。独立 Advisor 继续由平台单独启动隔离 Runner，并在 `TAYAMA_ADVISOR_MODEL` 合法时使用该固定模型。`TAYAMA_RUNNER_API_KEY` 只传给最终 Agent 执行器；Gate 的业务脚本沙箱仍按原白名单过滤环境变量。随包 Codex Runner 只使用该显式凭据在临时 `CODEX_HOME` 登录，随后删除宿主凭据环境变量，不隐式读取 `~/.codex`；选择 `codex` 时模板安装 `TAYAMA_CODEX_CLI_VERSION` 固定的 Codex CLI。选择 `cursor` 时仍按固定版本和 SHA-256 安装 Cursor CLI。自定义 Runner 可接收显式 `TAYAMA_RUNNER_*` 配置，并通过 `TAYAMA_RUNNER_BIN` 或 `CODEX_AGENT_BIN` 指定由隔离器只读挂载的 CLI 可执行文件；Codex 和 Cursor 都是可选适配器。
+模板按固定 Harness 提交稀疏检出每个所需 Skill 的完整目录，并校验检出根位于临时仓库路径内、目录链没有符号链接、树内只包含普通文件和目录。校验通过后复制整套 Skill 到 Runner 临时目录中的 `TAYAMA_SKILL_HOME`，并再次校验目标树，随后删除仓库内的临时检出目录，避免 Harness 文件改变待审查提交的代码指纹。模型只能看到平台暂存的受信 Skill，业务仓内的编辑器配置和 `.agents/skills` 不会进入模型运行环境。独立 Advisor 继续由平台单独启动隔离 Runner，并在 `TAYAMA_ADVISOR_MODEL` 合法时使用该固定模型。Runner 认证只传给最终 Agent 执行器；Gate 的业务脚本沙箱仍按原白名单过滤环境变量。Codex 支持临时 `CODEX_HOME` API Key 登录或显式认证文件复制，Claude 使用临时 `CLAUDE_CONFIG_DIR` 和 Anthropic API Key 或显式认证文件。两者都不会隐式读取宿主 CLI 配置。自定义 Runner 可接收显式 `TAYAMA_RUNNER_*` 配置，并通过 `TAYAMA_RUNNER_BIN`、`CODEX_AGENT_BIN` 或 `CLAUDE_AGENT_BIN` 指定由隔离器只读挂载的 CLI 可执行文件。
 
 审查完成后，工作流向 PR head SHA 回写固定提交状态：
 
@@ -108,9 +109,9 @@ Fork PR 不满足 head repository 条件，因此不会获得模型密钥，也�
 
 工作流先确认指定运行来自 `.github/workflows/tayama-review.yml` 且成功完成，再查询目标提交的 `tayama/gate` Commit Status，要求该状态成功且 `target_url` 精确指回指定 review run。这里用目标提交上的状态反向绑定最终审查运行，不依赖 Actions run API 返回的 `head_sha`。工作流同时查询 `admission_actions_run_id` 对应的原始准入工作流运行及 `tayama-admission-<run_id>-<attempt>` Artifact，确认其来自 `tayama-ci.yml` 的 `pull_request_target` 成功运行。随后按 `tayama-review-<run_id>-<attempt>` 校验 Artifact 名称并恢复最终审查证据到 Runner 临时目录的 `runs/<admission_run_id>`，并要求结果中的 `admission_actions_run_id` 与输入一致。
 
-工作流从 `TAYAMA_HARNESS_REPOSITORY`、`TAYAMA_HARNESS_REF` 和 `TAYAMA_HARNESS_SKILL_ROOT` 指向的可信 Harness 版本临时检出完整的 `harness-quality` 目录，校验检出根、文件类型与无符号链接后复制到仓库外独立 `TAYAMA_SKILL_HOME`，随后删除仓库内临时检出目录，因此不会改变已审查提交的代码指纹，也不会从业务仓的 `.cursor/skills` 或 `.agents/skills` 读取 Skill。
+工作流从 `TAYAMA_HARNESS_REPOSITORY`、`TAYAMA_HARNESS_REF` 和 `TAYAMA_HARNESS_SKILL_ROOT` 指向的可信 Harness 版本临时检出完整的 `harness-quality` 目录，校验检出根、文件类型与无符号链接后复制到仓库外独立 `TAYAMA_SKILL_HOME`，随后删除仓库内临时检出目录，因此不会改变已审查提交的代码指纹，也不会从业务仓读取 Skill。
 
-`tayama-workflow quality` 使用与最终审查相同的 `evaluation.RunAgentAdapter` 隔离边界，把业务仓复制到独立工作副本，剔除 `.git`、`.cursor`、`.agents`、`.codex` 和 `AGENTS.md`，只注入受信 Skill 与本次准入证据。调用模型前，程序重新打开指定准入运行，确认其完整性、`PASS` 状态、提交、当前 Git HEAD 和代码指纹均与绑定值一致。程序随后校验：
+`tayama-workflow quality` 使用与最终审查相同的 `evaluation.RunAgentAdapter` 隔离边界，把业务仓复制到独立工作副本，剔除 Git、编辑器与 Agent 控制目录以及 `AGENTS.md`，只注入受信 Skill 与本次准入证据。调用模型前，程序重新打开指定准入运行，确认其完整性、`PASS` 状态、提交、当前 Git HEAD 和代码指纹均与绑定值一致。程序随后校验：
 
 - 模型原始输出是严格 JSON，顶层只有 `harness_calls`；
 - 平台补齐 `schema_version`、`commit_sha`、`admission_run_id`、`admission_actions_run_id`、最终审查 run/attempt 和精确 Artifact 名，形成绑定具体提交、原始准入 Actions 运行与证据来源的 Release Draft；
@@ -118,10 +119,10 @@ Fork PR 不满足 head repository 条件，因此不会获得模型密钥，也�
 - Skill 名称和 `sha256` 版本与本次可信检出完全一致；
 - 产物不超过 64 KiB，并依次包含非空的 `## 真实检查` 和 `## 人工签字`；
 - `evidence_refs` 只能指向恢复后的 `evidence/` 内真实普通文件，禁止绝对路径、反斜杠、路径穿越与符号链接，并且至少包含 `evidence/diff.patch`；
-- 模型身份和 Token 用量来自通用 `tayama-runner/v1` 封包或兼容的 Cursor `stream-json` 遥测；输入或输出 Token 必须为正，美元成本在无法可信计价时保持 `known=false`；
+- 模型身份和 Token 用量来自通用 `tayama-runner/v1` 封包；输入或输出 Token 必须为正，美元成本在无法可信计价时保持 `known=false`；
 - 缺少模型认证、无效 JSON、字段偏差、版本偏差或内容缺口都会使工作流失败，且不会上传通过验证的 Artifact。
 
-成功后上传同一 Artifact 目录中的四个文件：`release-draft.json`、`quality-evidence.json`、`quality-response.json` 和 `runner-telemetry.json`。`quality-evidence.json` 记录精确提交、准入运行、最终审查 run/attempt/Artifact、可信 Skill 哈希、模型与成本、Token 总量、证据引用及标准化响应、Runner 遥测和准入结果的 SHA-256。旧运行仍保留 `cursor-telemetry.json` 与 `cursor_telemetry_sha256` 的兼容读取。发布工作流通过平台证据绑定提交与准入运行，不要求手动质量运行 API 的 `head_sha` 等于目标提交；它仍要求保存 `release_draft_run_id` 和 `release_draft_artifact`，并让 Gate 的 R5 再次核对真实 Skill、完整产物和人工签字，因此质量工作流成功本身不构成发布授权。
+成功后上传同一 Artifact 目录中的四个文件：`release-draft.json`、`quality-evidence.json`、`quality-response.json` 和 `runner-telemetry.json`。`quality-evidence.json` 记录精确提交、准入运行、最终审查 run/attempt/Artifact、可信 Skill 哈希、模型与成本、Token 总量、证据引用及标准化响应、Runner 遥测和准入结果的 SHA-256。发布工作流通过平台证据绑定提交与准入运行，不要求手动质量运行 API 的 `head_sha` 等于目标提交；它仍要求保存 `release_draft_run_id` 和 `release_draft_artifact`，并让 Gate 的 R5 再次核对真实 Skill、完整产物和人工签字，因此质量工作流成功本身不构成发布授权。
 
 ## 受保护发布
 
@@ -157,7 +158,7 @@ R1 只检查指定的准入运行，并重新校验其完整性清单和当前�
 - admission 使用 `pull_request_target`，工作流定义来自受保护基线，权限只有 `contents: read`，不持有模型密钥、发布 token 或 `statuses: write`；检出的是 PR head，并在隔离副本中检查。
 - 最终审查使用 `workflow_run`，运行默认分支上的可信 Action 代码，并要求 PR head 与 base 都属于同一仓库。
 - 质量报告在程序隔离副本中使用独立 `TAYAMA_SKILL_HOME` 和可信 `harness-quality` Skill；候选业务仓无法提供或覆盖模型要执行的 Skill。
-- Runner 密钥和发布权限都受 GitHub Environment 审批保护；环境应限制可部署分支、标签和审批人。平台自身不依赖 Cursor，`codex`、`cursor` 和自定义可执行文件都是可选 Runner。
+- Runner 密钥和发布权限都受 GitHub Environment 审批保护；环境应限制可部署分支、标签和审批人。平台自身不依赖某一厂商 CLI，`codex`、`claude` 和自定义可执行文件都是可选 Runner。
 - `pull_request_target` 只出现在 admission 模板中，且该工作流没有写权限或模型密钥；最终审查与发布仍在受保护 Environment 中运行，业务仓代码先进入隔离副本。
 - 发布绑定完整提交 SHA、内部准入运行、产生准入 Artifact 的原始 GitHub Actions 运行和显式人工签字；Artifact 数量或审批通过本身不能代替 Gate 规则。
 - 下载的归档必须通过 Release 附带的 SHA-256 校验；模型响应、日志和 Harness 产物继续经过脱敏与运行完整性清单校验。

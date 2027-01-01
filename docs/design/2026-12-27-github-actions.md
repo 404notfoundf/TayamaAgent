@@ -44,7 +44,7 @@ workflow_dispatch
 
 复合 Action 仍位于 `.github/actions/tayama-ci`，通过 `operation` 区分 `admission`、`review`、`quality` 和 `release`。四个调用模板分别位于 `platform/templates/github-actions/`，不直接成为本仓库的业务发布工作流。
 
-质量报告模板从受信任 Harness 引用加载 `harness-quality`，在仓库外临时组装中性的 `TAYAMA_SKILL_HOME`。`tayama-workflow quality` 把业务仓复制到程序隔离副本，剔除控制目录并只注入受信 Skill 与准入证据，再通过 `evaluation.RunAgentAdapter` 执行模型。平台校验真实 `tayama-runner/v1` 或兼容 Cursor `stream-json` 遥测、严格 JSON、长度、分节、Skill 哈希、证据引用和摘要，随后生成并上传 Release Draft、平台证据、标准化响应和遥测。发布模板继续把精确的 `release_draft_run_id` 和 Artifact 交给 Gate R5 二次核对。
+质量报告模板从受信任 Harness 引用加载 `harness-quality`，在仓库外临时组装中性的 `TAYAMA_SKILL_HOME`。`tayama-workflow quality` 把业务仓复制到程序隔离副本，剔除控制目录并只注入受信 Skill 与准入证据，再通过 `evaluation.RunAgentAdapter` 执行模型。平台校验真实 `tayama-runner/v1` 或 Codex JSONL 遥测、严格 JSON、长度、分节、Skill 哈希、证据引用和摘要，随后生成并上传 Release Draft、平台证据、标准化响应和遥测。发布模板继续把精确的 `release_draft_run_id` 和 Artifact 交给 Gate R5 二次核对。
 
 ## 最终审查契约
 
@@ -105,7 +105,7 @@ Action 优先按版本标签下载 GitHub Release 的归档和同名 `.sha256`�
 
 ## 已知限制
 
-1. 模板默认使用 Codex 适配器，并安装 `TAYAMA_CODEX_CLI_VERSION` 固定版本；也可选择 Cursor 适配器或受信自定义 Runner。升级任一适配器都需要执行完整回归。
+1. 模板默认使用 Codex 适配器，并安装 `TAYAMA_CODEX_CLI_VERSION` 固定版本；也可选择 Claude 适配器或受信自定义 Runner。升级任一适配器都需要执行完整回归。
 2. Fork PR 不会自动使用模型密钥，需要在受信任分支或人工环境完成最终审查。
 3. 一致性清单和 SHA-256 发现内容损坏或篡改；发布授权仍依赖受保护的 GitHub Environment、固定 Action 标签和人工审批。
 4. 最终审查与质量报告的模型运行器都使用平台隔离副本；模型执行需要网络，可写范围限于当次隔离目录。业务仓脚本 Gate 继续使用无网络的 AppContainer 或 `bwrap` 隔离。
