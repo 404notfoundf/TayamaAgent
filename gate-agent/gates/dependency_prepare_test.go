@@ -190,12 +190,29 @@ func TestDependencyPrepareMountsCacheReadOnlyForToolEnvironment(t *testing.T) {
 	if result.NotStarted != "" || result.ExitCode == nil || *result.ExitCode != 0 {
 		t.Fatalf("缓存准备命令失败：%+v", result)
 	}
+	for name, want := range map[string]string{
+		"NPM_CONFIG_CACHE":    filepath.Join(workspace, dependencyCacheStageDirectory, "npm"),
+		"PIP_CACHE_DIR":       filepath.Join(workspace, dependencyCacheStageDirectory, "pip"),
+		"UV_CACHE_DIR":        filepath.Join(workspace, dependencyCacheStageDirectory, "uv"),
+		"GRADLE_RO_DEP_CACHE": filepath.Join(cacheRoot, "gradle"),
+		"GRADLE_USER_HOME":    filepath.Join(workspace, ".tayama-gradle-home"),
+	} {
+		var actual string
+		for _, line := range strings.Split(result.Output, "\n") {
+			nameValue, value, found := strings.Cut(line, "=")
+			if found && nameValue == name {
+				actual = strings.TrimSuffix(value, "\r")
+				break
+			}
+		}
+		actualInfo, actualErr := os.Stat(actual)
+		wantInfo, wantErr := os.Stat(want)
+		if actual == "" || actualErr != nil || wantErr != nil ||
+			!os.SameFile(actualInfo, wantInfo) {
+			t.Fatalf("隔离环境输出的 %s 未指向预期目录：got %q want %q", name, actual, want)
+		}
+	}
 	for _, want := range []string{
-		"NPM_CONFIG_CACHE=" + filepath.Join(workspace, dependencyCacheStageDirectory, "npm"),
-		"PIP_CACHE_DIR=" + filepath.Join(workspace, dependencyCacheStageDirectory, "pip"),
-		"UV_CACHE_DIR=" + filepath.Join(workspace, dependencyCacheStageDirectory, "uv"),
-		"GRADLE_RO_DEP_CACHE=" + filepath.Join(cacheRoot, "gradle"),
-		"GRADLE_USER_HOME=" + filepath.Join(workspace, ".tayama-gradle-home"),
 		"gradle-marker=gradle-cache",
 		"gradle-cache-writable=false",
 		"cache-root-decoy=blocked",
