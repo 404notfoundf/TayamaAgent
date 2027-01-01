@@ -20,7 +20,6 @@ func runInsights(args []string, stdout, stderr io.Writer) int {
 	switch action {
 	case insights.ActionArchive:
 		sessionFile := flags.String("session", "", "")
-		sessionFormat := flags.String("format", insights.SessionFormatAuto, "")
 		consent := flags.Bool("consent", false, "")
 		if err := flags.Parse(args[1:]); err != nil {
 			return 2
@@ -29,7 +28,7 @@ func runInsights(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "缺少 --session 或 --consent，或存在多余参数")
 			return 2
 		}
-		session, err := insights.LoadSessionWithFormat(*sessionFile, *sessionFormat)
+		session, err := insights.LoadSession(*sessionFile)
 		if err != nil {
 			fmt.Fprintln(stderr, "错误："+err.Error())
 			return 2

@@ -103,7 +103,7 @@ func TestParseBacktestAdvisorResultValidatesCallDetails(t *testing.T) {
 			},
 			"cost": map[string]any{
 				"amount": 0.12, "currency": "USD", "known": true,
-				"source": "cursor-cli-stream-json",
+				"source": "tayama-runner/v1",
 				"usage": map[string]any{
 					"input_tokens": 200, "output_tokens": 50, "total_tokens": 250,
 				},
@@ -748,7 +748,7 @@ func advisorCompletedResult(t *testing.T) *BacktestAdvisorResult {
 	}
 	cost := &AdapterCost{
 		Amount: 0.12, Currency: "USD", Known: true,
-		Source: "cursor-cli-stream-json",
+		Source: "tayama-runner/v1",
 		Usage: &AdapterUsage{
 			InputTokens: 200, OutputTokens: 50, TotalTokens: 250,
 		},

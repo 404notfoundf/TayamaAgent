@@ -150,7 +150,7 @@ func TestRunBacktestSuiteEnforcesMeasuredTokenBudget(t *testing.T) {
 				Name: execution.Name, Run: execution.Run, Mode: execution.Mode,
 				Outcome: AdapterOutcomePass,
 				Cost: &AdapterCost{
-					Currency: "USD", Source: "cursor-cli-stream-json",
+					Currency: "USD", Source: "tayama-runner/v1",
 					Usage: &AdapterUsage{InputTokens: 80, TotalTokens: 100},
 				},
 			}
@@ -220,7 +220,7 @@ func TestRunBacktestSuiteAbortsWhenUSDBudgetCannotBeVerified(t *testing.T) {
 		{
 			name: "unknown cost",
 			cost: &AdapterCost{
-				Amount: 0, Currency: "USD", Known: false, Source: "cursor-cli-stream-json",
+				Amount: 0, Currency: "USD", Known: false, Source: "tayama-runner/v1",
 				Usage: &AdapterUsage{InputTokens: 20, TotalTokens: 20},
 			},
 			wantText: "模型成本未计量",
@@ -298,7 +298,7 @@ func TestRunBacktestSuiteAbortsWhenCaseUSDBudgetCannotBeVerified(t *testing.T) {
 				Error:   "Case 模型成本未计量，无法验证美元预算",
 				Cost: &AdapterCost{
 					Amount: 0, Currency: "USD", Known: false,
-					Source: CursorTelemetrySource,
+					Source: TrustedRunnerTelemetrySource,
 					Usage:  &AdapterUsage{InputTokens: 20, TotalTokens: 20},
 				},
 				CaseBudgetUSD: &budget,
@@ -315,102 +315,13 @@ func TestRunBacktestSuiteAbortsWhenCaseUSDBudgetCannotBeVerified(t *testing.T) {
 	}
 }
 
-func TestRunBacktestSuiteLegacyCaseUSDBudgetRequiresTrustedCursorTokenBudget(t *testing.T) {
-	root := t.TempDir()
-	for _, name := range []string{"case-a", "case-b"} {
-		directory := filepath.Join(root, name)
-		if err := os.MkdirAll(directory, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(
-			filepath.Join(directory, "case.yml"),
-			[]byte("expect:\n  status: PASS\n"), 0o644,
-		); err != nil {
-			t.Fatal(err)
-		}
-	}
-	caseBudget := 1.0
-	runSuite := func(t *testing.T, options BacktestOptions, cost *AdapterCost) (BacktestReport, int) {
-		t.Helper()
-		options.CasesDir = root
-		options.Repeats = 1
-		calls := 0
-		report, err := RunBacktestSuite(options, BacktestSuite{
-			Agent: "sample",
-			RunCase: func(execution BacktestCaseExecution) BacktestCaseResult {
-				calls++
-				if execution.BudgetUSD != options.Budget ||
-					execution.BudgetTokens != options.BudgetTokens {
-					t.Fatalf("Case 执行上下文缺少 suite 预算：%+v", execution)
-				}
-				return BacktestCaseResult{
-					Name: execution.Name, Run: execution.Run, Mode: execution.Mode,
-					Outcome: AdapterOutcomePass, Cost: cost,
-					CaseBudgetUSD: &caseBudget,
-				}
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return report, calls
-	}
-
-	t.Run("trusted Cursor usage with positive Token budget", func(t *testing.T) {
-		report, calls := runSuite(
-			t, BacktestOptions{BudgetTokens: 1000}, trustedCursorUnknownCost(),
-		)
-		if calls != 2 || report.Passed != 2 || report.Partial != 0 ||
-			report.NotRun != 0 || report.BudgetExceeded != 0 || report.Aborted ||
-			report.BudgetTokens != 1000 ||
-			report.BudgetEnforcement != budgetEnforcementPostCase ||
-			report.TotalTokens != 200 || report.UnmeteredRuns != 2 ||
-			len(report.TotalCost) != 0 || len(report.Cases[0].Cost.Usage.ToolNames) != 1 {
-			t.Fatalf("可信 Cursor Token 预算未正确豁免 Case 美元预算：%+v", report)
-		}
-	})
-
-	t.Run("missing Token budget still rejects", func(t *testing.T) {
-		report, calls := runSuite(t, BacktestOptions{}, trustedCursorUnknownCost())
-		if calls != 1 || report.Total != 2 || report.Partial != 1 ||
-			report.NotRun != 1 || !report.Aborted ||
-			!strings.Contains(report.AbortReason, "无法验证美元预算") {
-			t.Fatalf("没有 Token 预算时必须拒绝未知美元成本：%+v", report)
-		}
-	})
-
-	t.Run("explicit USD budget still rejects", func(t *testing.T) {
-		usdBudget := 1.0
-		report, calls := runSuite(
-			t, BacktestOptions{Budget: &usdBudget, BudgetTokens: 1000},
-			trustedCursorUnknownCost(),
-		)
-		if calls != 1 || report.Total != 2 || report.Partial != 1 ||
-			report.NotRun != 1 || !report.Aborted ||
-			!strings.Contains(report.AbortReason, "无法验证美元预算") {
-			t.Fatalf("显式 USD 预算不得豁免未知美元成本：%+v", report)
-		}
-	})
-
-	t.Run("invalid Cursor usage still rejects", func(t *testing.T) {
-		cost := trustedCursorUnknownCost()
-		cost.Usage.TotalTokens = 0
-		report, calls := runSuite(t, BacktestOptions{BudgetTokens: 1000}, cost)
-		if calls != 1 || report.Total != 2 || report.Partial != 1 ||
-			report.NotRun != 1 || !report.Aborted ||
-			!strings.Contains(report.AbortReason, "无法验证美元预算") {
-			t.Fatalf("无效 Token 遥测不得获得预算豁免：%+v", report)
-		}
-	})
-}
-
-func trustedCursorUnknownCost() *AdapterCost {
+func trustedRunnerUnknownCost() *AdapterCost {
 	return &AdapterCost{
 		Amount: 0, Currency: "USD", Known: false,
-		Source: CursorTelemetrySource,
+		Source: TrustedRunnerTelemetrySource,
 		Usage: &AdapterUsage{
 			InputTokens: 80, OutputTokens: 20, TotalTokens: 100,
-			SessionID: "cursor-session", RequestID: "cursor-request",
+			SessionID: "runner-session", RequestID: "runner-request",
 			ToolCalls: 1, ToolNames: []string{"shell"},
 		},
 	}
@@ -418,8 +329,8 @@ func trustedCursorUnknownCost() *AdapterCost {
 
 func TestPrepareBacktestRuntimeRecordsRequestedModels(t *testing.T) {
 	root := t.TempDir()
-	cursorHome := filepath.Join(root, "cursor-home")
-	skillDirectory := filepath.Join(cursorHome, "skills", "gate-agent")
+	skillHome := filepath.Join(root, "skill-home")
+	skillDirectory := filepath.Join(skillHome, "skills", "gate-agent")
 	if err := os.MkdirAll(skillDirectory, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -428,7 +339,7 @@ func TestPrepareBacktestRuntimeRecordsRequestedModels(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("CURSOR_HOME", cursorHome)
+	t.Setenv("TAYAMA_SKILL_HOME", skillHome)
 	t.Setenv(agentModelEnvironment, " DeepSeek V3.2 ")
 	t.Setenv(advisorModelEnvironment, "deepseek-advisor")
 

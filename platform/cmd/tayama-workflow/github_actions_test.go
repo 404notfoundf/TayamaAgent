@@ -51,7 +51,7 @@ func TestGitHubCompositeActionContract(t *testing.T) {
 		"timeout-seconds", "dependency-cache-dir", "upload-artifact", "artifact-name", "retention-days",
 		"gate-run-id", "admission-actions-run-id", "advisor-model",
 		"agent-runner", "agent-runner-args", "skill-home", "runner-api-key",
-		"cursor-home", "cursor-api-key", "agent-timeout-seconds",
+		"runner-auth-file", "agent-timeout-seconds",
 		"signoff-by", "release-draft-path", "release-draft-root",
 		"quality-run-dir", "quality-binding-file", "quality-output-dir",
 	} {
@@ -83,14 +83,11 @@ func TestGitHubCompositeActionContract(t *testing.T) {
 	if strings.Count(body, "TAYAMA_AGENT_RUNNER: ${{ inputs.agent-runner }}") != 2 {
 		t.Fatal("Action 必须把显式 Agent Runner 传给 Linux 和 Windows 最终操作")
 	}
-	if strings.Count(body, "TAYAMA_SKILL_HOME: ${{ inputs.skill-home || inputs.cursor-home }}") != 2 {
+	if strings.Count(body, "TAYAMA_SKILL_HOME: ${{ inputs.skill-home }}") != 2 {
 		t.Fatal("Action 必须把通用 Skill 目录传给 Linux 和 Windows 最终操作")
 	}
 	if strings.Count(body, "TAYAMA_RUNNER_API_KEY: ${{ inputs.runner-api-key }}") != 2 {
 		t.Fatal("Action 必须把通用 Runner 凭据传给 Linux 和 Windows 最终操作")
-	}
-	if strings.Count(body, "CURSOR_API_KEY: ${{ inputs.agent-runner == 'cursor' && inputs.cursor-api-key || '' }}") != 2 {
-		t.Fatal("Action 只能在 Cursor 适配器上映射兼容凭据")
 	}
 	for _, required := range []string{
 		"operation == 'quality'",
@@ -168,13 +165,13 @@ func TestGitHubActionsTemplateUsesReadOnlyPullRequests(t *testing.T) {
 func TestGitHubActionInstallVerifiesBundledRunner(t *testing.T) {
 	linux := githubActionFile(t, ".github/actions/tayama-ci/scripts/install.sh")
 	windows := githubActionFile(t, ".github/actions/tayama-ci/scripts/install.ps1")
-	if !strings.Contains(linux, "runner-cursor.sh") ||
-		!strings.Contains(linux, "runner-codex.sh") ||
+	if !strings.Contains(linux, "runner-codex.sh") ||
+		!strings.Contains(linux, "runner-claude.sh") ||
 		!strings.Contains(linux, `chmod 755 "$runner"`) {
 		t.Fatal("Linux Action 安装脚本没有验证内置 Runner 并赋予执行权限")
 	}
-	if !strings.Contains(windows, "runner-cursor.ps1") ||
-		!strings.Contains(windows, "runner-codex.ps1") ||
+	if !strings.Contains(windows, "runner-codex.ps1") ||
+		!strings.Contains(windows, "runner-claude.ps1") ||
 		!strings.Contains(windows, "ReparsePoint") {
 		t.Fatal("Windows Action 安装脚本没有验证内置 Runner")
 	}
@@ -218,10 +215,7 @@ func TestGitHubActionsFinalReviewUsesProtectedWorkflowRun(t *testing.T) {
 		"group: tayama-review-${{ github.event.workflow_run.id }}",
 		"agent-runner: ${{ vars.TAYAMA_AGENT_RUNNER || 'codex' }}",
 		"skill-home: ${{ runner.temp }}/tayama-agent-home",
-		"runner-api-key: ${{ secrets.TAYAMA_RUNNER_API_KEY || secrets.CURSOR_API_KEY }}",
-		"if: ${{ vars.TAYAMA_AGENT_RUNNER == 'cursor' }}",
-		"CURSOR_CLI_VERSION: \"2026.12.23-045d656\"",
-		"CURSOR_CLI_SHA256: \"a3e30342107d18925ec8f0caaddfdaea187ea05b7d8498259c34e3bbb5635094\"",
+		"runner-api-key: ${{ secrets.TAYAMA_RUNNER_API_KEY }}",
 		"if: ${{ vars.TAYAMA_AGENT_RUNNER == '' || vars.TAYAMA_AGENT_RUNNER == 'codex' }}",
 		"TAYAMA_CODEX_CLI_VERSION: ${{ vars.TAYAMA_CODEX_CLI_VERSION }}",
 		`npm install --global "@openai/codex@$TAYAMA_CODEX_CLI_VERSION"`,
@@ -241,7 +235,6 @@ func TestGitHubActionsFinalReviewUsesProtectedWorkflowRun(t *testing.T) {
 		"find \"$target\" -mindepth 1 \\( -type l -o ! -type d ! -type f \\) -print -quit",
 		"test -f \"$target/SKILL.md\"",
 		"test ! -L \"$source\"",
-		"test -x \"$install_root/agent\"",
 	} {
 		if !strings.Contains(body, required) {
 			t.Fatalf("最终审查模板缺少 %q", required)
@@ -252,8 +245,6 @@ func TestGitHubActionsFinalReviewUsesProtectedWorkflowRun(t *testing.T) {
 		".cursor/skills/expert-reviewer",
 		"github.event.workflow_run.head_sha",
 		"sparse-checkout: ${{ vars.TAYAMA_HARNESS_SKILL_ROOT }}/expert-reviewer/SKILL.md",
-		"cursor-home:",
-		"cursor-api-key:",
 	} {
 		if strings.Contains(body, forbidden) {
 			t.Fatalf("最终审查模板不能包含 %q", forbidden)
@@ -319,11 +310,10 @@ func TestGitHubActionsReleaseUsesProtectedManualFlow(t *testing.T) {
 		"quality model identity is not backed by trusted Runner telemetry",
 		"RUNNER_TELEMETRY_PATH: ${{ runner.temp }}/tayama-release-draft/runner-telemetry.json",
 		"\"tayama-runner/v1\"",
-		"\"cursor-cli-stream-json\"",
+		"\"tayama-runner/v1\"",
 		"telemetry.source !== telemetrySource",
 		"Runner telemetry identity, cost, or status is invalid",
 		"\"runner_telemetry_sha256\"",
-		"\"cursor_telemetry_sha256\"",
 		"validateEvidenceRefs(process.env.REVIEW_RUN_ROOT, qualityEvidence.evidence_refs)",
 		"operation: release",
 		".github/actions/tayama-ci@v0.1.4",
@@ -362,8 +352,6 @@ func TestGitHubActionsReleaseUsesProtectedManualFlow(t *testing.T) {
 		"TAYAMA_HARNESS_QUALITY_SKILL_PATH",
 		".cursor/skills/harness-quality",
 		"sparse-checkout: ${{ vars.TAYAMA_HARNESS_SKILL_ROOT }}/harness-quality/SKILL.md",
-		"cursor-home:",
-		"cursor-api-key:",
 	} {
 		if strings.Contains(body, forbidden) {
 			t.Fatalf("发布模板不能包含 %q", forbidden)
@@ -400,9 +388,6 @@ func TestGitHubActionsQualityBuildsTrustedReleaseDraft(t *testing.T) {
 		"path: ${{ runner.temp }}/tayama-review-evidence/runs/${{ inputs.admission_run_id }}",
 		"final review evidence for ${process.env.ADMISSION_RUN_ID} is not PASS",
 		"result.admission_actions_run_id !== process.env.ADMISSION_ACTIONS_RUN_ID",
-		"if: ${{ vars.TAYAMA_AGENT_RUNNER == 'cursor' }}",
-		"CURSOR_CLI_VERSION: \"2026.12.23-045d656\"",
-		"CURSOR_CLI_SHA256: \"a3e30342107d18925ec8f0caaddfdaea187ea05b7d8498259c34e3bbb5635094\"",
 		"if: ${{ vars.TAYAMA_AGENT_RUNNER == '' || vars.TAYAMA_AGENT_RUNNER == 'codex' }}",
 		"TAYAMA_CODEX_CLI_VERSION: ${{ vars.TAYAMA_CODEX_CLI_VERSION }}",
 		`npm install --global "@openai/codex@$TAYAMA_CODEX_CLI_VERSION"`,
@@ -433,7 +418,7 @@ func TestGitHubActionsQualityBuildsTrustedReleaseDraft(t *testing.T) {
 		"quality-output-dir: ${{ runner.temp }}/tayama-quality-output",
 		"agent-runner: ${{ vars.TAYAMA_AGENT_RUNNER || 'codex' }}",
 		"skill-home: ${{ runner.temp }}/tayama-agent-home",
-		"runner-api-key: ${{ secrets.TAYAMA_RUNNER_API_KEY || secrets.CURSOR_API_KEY }}",
+		"runner-api-key: ${{ secrets.TAYAMA_RUNNER_API_KEY }}",
 		"actions/github-script@v7",
 		"actions/upload-artifact@v4",
 		"name: ${{ inputs.release_draft_artifact }}",
@@ -451,8 +436,6 @@ func TestGitHubActionsQualityBuildsTrustedReleaseDraft(t *testing.T) {
 		"--output-format text",
 		"--model \"$TAYAMA_AGENT_MODEL\"",
 		"sparse-checkout: ${{ vars.TAYAMA_HARNESS_SKILL_ROOT }}/harness-quality/SKILL.md",
-		"cursor-home:",
-		"cursor-api-key:",
 	} {
 		if strings.Contains(body, forbidden) {
 			t.Fatalf("质量报告模板不能包含 %q", forbidden)
@@ -483,7 +466,7 @@ func TestTayamaAgentCIWorkflowCoversRepositoryChecks(t *testing.T) {
 			t.Fatalf("仓库 CI 缺少 %q", required)
 		}
 	}
-	if strings.Contains(body, "pull_request_target") || strings.Contains(body, "CURSOR_API_KEY") {
+	if strings.Contains(body, "pull_request_target") || strings.Contains(body, "TAYAMA_RUNNER_API_KEY") {
 		t.Fatal("普通仓库 CI 不能使用 pull_request_target 或模型密钥")
 	}
 }
@@ -514,11 +497,8 @@ func TestTayamaAgentReleaseRequiresRealRegressionAndVerification(t *testing.T) {
 		"agent_runner:",
 		"default: codex",
 		"- codex",
-		"- cursor",
-		"TAYAMA_RUNNER_API_KEY: ${{ secrets.TAYAMA_RUNNER_API_KEY || secrets.CURSOR_API_KEY }}",
+		"TAYAMA_RUNNER_API_KEY: ${{ secrets.TAYAMA_RUNNER_API_KEY }}",
 		"Set TAYAMA_RUNNER_API_KEY in the tayama-agent-release Environment",
-		"if: ${{ inputs.agent_runner == 'cursor' }}",
-		"bash scripts/install-cursor-cli.sh",
 		"if: ${{ inputs.agent_runner == 'codex' }}",
 		"Install pinned Codex CLI",
 		"TAYAMA_CODEX_CLI_VERSION: ${{ vars.TAYAMA_CODEX_CLI_VERSION }}",
@@ -545,7 +525,7 @@ func TestTayamaAgentReleaseRequiresRealRegressionAndVerification(t *testing.T) {
 		"test ! -L \"$source\"",
 		"rm -rf -- \"$checkout_root\"",
 		"TAYAMA_SKILL_HOME: ${{ runner.temp }}/tayama-agent-home",
-		"CURSOR_HOME: ${{ runner.temp }}/tayama-agent-home",
+		"TAYAMA_SKILL_HOME: ${{ runner.temp }}/tayama-agent-home",
 		"TAYAMA_AGENT_MODEL: ${{ vars.TAYAMA_AGENT_MODEL }}",
 		"TAYAMA_AGENT_MODEL must pin one model",
 		"advisor_model:",
@@ -562,9 +542,6 @@ func TestTayamaAgentReleaseRequiresRealRegressionAndVerification(t *testing.T) {
 		"runner=\"$GITHUB_WORKSPACE/scripts/runner-codex-legacy.sh\"",
 		`runner_args+=(--runner-arg "$TAYAMA_AGENT_MODEL")`,
 		`runner_args+=(--runner-arg "$TAYAMA_ADVISOR_MODEL")`,
-		"runner=\"$GITHUB_WORKSPACE/scripts/runner-cursor.sh\"",
-		"runner-cursor-legacy.sh",
-		"--output-format stream-json",
 		"runner_args=(--runner-arg \"$runner\" \"${runner_args[@]}\")",
 		"--history-dir \"$history\"",
 		"--budget \"$BUDGET_USD\"",
@@ -598,8 +575,6 @@ func TestTayamaAgentReleaseRequiresRealRegressionAndVerification(t *testing.T) {
 		"--fixture-mode",
 		"--model-outputs",
 		"--repeats 1",
-		"TAYAMA_AGENT_MODEL must pin one Cursor model",
-		"TAYAMA_ADVISOR_MODEL must pin one Cursor model when configured",
 	} {
 		if strings.Contains(body, forbidden) {
 			t.Fatalf("发布回归门禁不能包含 %q", forbidden)
@@ -607,18 +582,7 @@ func TestTayamaAgentReleaseRequiresRealRegressionAndVerification(t *testing.T) {
 	}
 }
 
-func TestPinnedCursorInstallerAndPackageVCSContract(t *testing.T) {
-	installer := githubActionFile(t, "scripts/install-cursor-cli.sh")
-	for _, required := range []string{
-		"CURSOR_CLI_VERSION=2026.12.23-045d656",
-		"CURSOR_CLI_SHA256=a3e30342107d18925ec8f0caaddfdaea187ea05b7d8498259c34e3bbb5635094",
-		"sha256sum -c -",
-		"test -x \"$HOME/.local/bin/agent\"",
-	} {
-		if !strings.Contains(installer, required) {
-			t.Fatalf("Cursor CLI 安装脚本缺少 %q", required)
-		}
-	}
+func TestPackageVCSContract(t *testing.T) {
 	linux := githubActionFile(t, "scripts/package.sh")
 	windows := githubActionFile(t, "scripts/package.ps1")
 	if !strings.Contains(linux, "BUILD_VCS=${BUILD_VCS:-false}") ||

@@ -69,7 +69,7 @@ func decodeTrustedRunnerEnvelope(data []byte) (trustedRunnerEnvelope, string) {
 	if err != nil {
 		return envelope, "通用 Runner 输出不是严格 JSON 对象：" + err.Error()
 	}
-	if !cursorTelemetryExactKeys(
+	if !runnerTelemetryExactKeys(
 		root,
 		[]string{"protocol", "status", "payload", "telemetry"},
 		nil,
@@ -153,7 +153,7 @@ func runnerJSONHasUniqueKeys(data []byte) bool {
 func parseTrustedRunnerTelemetry(raw any) (RunnerTelemetry, string) {
 	var telemetry RunnerTelemetry
 	object, ok := contracts.Object(raw)
-	if !ok || !cursorTelemetryExactKeys(object, []string{
+	if !ok || !runnerTelemetryExactKeys(object, []string{
 		"session_id", "request_id", "duration_ms", "model",
 		"usage", "tool_calls", "cost",
 	}, []string{"turns", "adapter"}) {
@@ -164,19 +164,19 @@ func parseTrustedRunnerTelemetry(raw any) (RunnerTelemetry, string) {
 	if sessionID == "" || requestID == "" {
 		return telemetry, "通用 Runner telemetry 缺少会话或请求身份"
 	}
-	duration, ok := cursorTelemetryInt64(object["duration_ms"])
+	duration, ok := runnerTelemetryInt64(object["duration_ms"])
 	if !ok || duration < 0 {
 		return telemetry, "通用 Runner telemetry duration_ms 无效"
 	}
 	turns := int64(0)
 	if value, exists := object["turns"]; exists {
-		turns, ok = cursorTelemetryInt64(value)
+		turns, ok = runnerTelemetryInt64(value)
 		if !ok || turns < 0 {
 			return telemetry, "通用 Runner telemetry turns 无效"
 		}
 	}
 	modelObject, ok := contracts.Object(object["model"])
-	if !ok || !cursorTelemetryExactKeys(
+	if !ok || !runnerTelemetryExactKeys(
 		modelObject,
 		[]string{"provider", "name", "version", "parameters"},
 		nil,
@@ -197,13 +197,13 @@ func parseTrustedRunnerTelemetry(raw any) (RunnerTelemetry, string) {
 		return telemetry, "通用 Runner telemetry 缺少实际模型身份"
 	}
 	for key, value := range parameters {
-		if normalizeCursorName(key) == normalizeCursorName("telemetry_source") {
+		if normalizeRunnerName(key) == normalizeRunnerName("telemetry_source") {
 			return telemetry, "通用 Runner telemetry model.parameters 不能声明保留字段 telemetry_source"
 		}
 		model.Parameters[key] = value
 	}
 	usageObject, ok := contracts.Object(object["usage"])
-	if !ok || !cursorTelemetryExactKeys(usageObject, []string{
+	if !ok || !runnerTelemetryExactKeys(usageObject, []string{
 		"input_tokens", "output_tokens", "cache_read_tokens",
 		"cache_write_tokens", "reasoning_tokens", "total_tokens",
 	}, nil) {
@@ -218,7 +218,7 @@ func parseTrustedRunnerTelemetry(raw any) (RunnerTelemetry, string) {
 		return telemetry, problem
 	}
 	costObject, ok := contracts.Object(object["cost"])
-	if !ok || !cursorTelemetryExactKeys(
+	if !ok || !runnerTelemetryExactKeys(
 		costObject,
 		[]string{"amount", "currency", "known"},
 		nil,
@@ -281,7 +281,7 @@ func parseTrustedRunnerTelemetry(raw any) (RunnerTelemetry, string) {
 	return telemetry, ""
 }
 
-func parseRunnerTokenUsage(values map[string]any) (CursorUsage, string) {
+func parseRunnerTokenUsage(values map[string]any) (RunnerUsage, string) {
 	fields := []struct {
 		name string
 		dst  *int64
@@ -294,22 +294,22 @@ func parseRunnerTokenUsage(values map[string]any) (CursorUsage, string) {
 		{"total_tokens", new(int64)},
 	}
 	for _, field := range fields {
-		value, ok := cursorTelemetryInt64(values[field.name])
+		value, ok := runnerTelemetryInt64(values[field.name])
 		if !ok || value < 0 {
-			return CursorUsage{}, "通用 Runner telemetry 的 " + field.name + " 无效"
+			return RunnerUsage{}, "通用 Runner telemetry 的 " + field.name + " 无效"
 		}
 		*field.dst = value
 	}
-	usage := CursorUsage{
+	usage := RunnerUsage{
 		InputTokens: *fields[0].dst, OutputTokens: *fields[1].dst,
 		CacheReadTokens: *fields[2].dst, CacheWriteTokens: *fields[3].dst,
 		ReasoningTokens: *fields[4].dst, TotalTokens: *fields[5].dst,
 	}
 	if err := ValidateRunnerUsage(usage); err != nil {
-		return CursorUsage{}, "通用 Runner telemetry Token 用量无效：" + err.Error()
+		return RunnerUsage{}, "通用 Runner telemetry Token 用量无效：" + err.Error()
 	}
 	if usage.TotalTokens <= 0 || usage.InputTokens+usage.OutputTokens <= 0 {
-		return CursorUsage{}, "通用 Runner telemetry Token 用量必须大于 0"
+		return RunnerUsage{}, "通用 Runner telemetry Token 用量必须大于 0"
 	}
 	return usage, ""
 }
@@ -322,7 +322,7 @@ func parseRunnerToolCalls(raw any) ([]RunnerToolCall, string) {
 	result := make([]RunnerToolCall, 0, len(items))
 	for index, item := range items {
 		object, ok := contracts.Object(item)
-		if !ok || !cursorTelemetryExactKeys(
+		if !ok || !runnerTelemetryExactKeys(
 			object,
 			[]string{"name"},
 			[]string{"type", "id", "status"},
@@ -359,7 +359,7 @@ func runnerPayloadResponse(
 	if grader {
 		required = []string{"criteria", "evidence_refs"}
 	}
-	if !cursorTelemetryExactKeys(payload, required, nil) {
+	if !runnerTelemetryExactKeys(payload, required, nil) {
 		message := "主 Agent"
 		if grader {
 			message = "评分器"
@@ -424,33 +424,6 @@ func applyTrustedRunnerGraderTelemetry(
 	response.Model = normalized.Model
 	response.Cost = normalized.Cost
 	return response
-}
-
-func runnerTelemetryFromCursor(
-	response AdapterResponse,
-	cursor CursorAdapterResult,
-) RunnerTelemetry {
-	toolCalls := make([]RunnerToolCall, 0, len(cursor.ToolCalls))
-	for _, call := range cursor.ToolCalls {
-		toolCalls = append(toolCalls, RunnerToolCall{
-			Name: call.Name, Type: call.Type, ID: call.ID, Status: call.Status,
-		})
-	}
-	cost := response.Cost
-	model := response.Model
-	model.Parameters = map[string]any{}
-	for key, value := range response.Model.Parameters {
-		if normalizeCursorName(key) != normalizeCursorName("telemetry_source") {
-			model.Parameters[key] = value
-		}
-	}
-	return RunnerTelemetry{
-		Source: response.Cost.Source, Adapter: "cursor-cli-stream-json",
-		Model: model, Cost: cost,
-		SessionID: cursor.SessionID, RequestID: cursor.RequestID,
-		DurationMS: cursor.DurationMS, Turns: cursor.Turns,
-		Usage: cost.Usage, ToolCalls: toolCalls, Status: cursor.Status,
-	}
 }
 
 func marshalRunnerTelemetry(telemetry RunnerTelemetry) ([]byte, error) {

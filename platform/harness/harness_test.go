@@ -210,7 +210,7 @@ func TestRecordIgnoresRepositoryLocalHarnessSkills(t *testing.T) {
 	repo := t.TempDir()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("USERPROFILE", t.TempDir())
-	t.Setenv("CURSOR_HOME", t.TempDir())
+	t.Setenv("TAYAMA_SKILL_HOME", t.TempDir())
 	t.Setenv(contracts.SkillHomeEnv, t.TempDir())
 	local := filepath.Join(repo, ".cursor", "skills", "expert-reviewer", "SKILL.md")
 	if err := os.MkdirAll(filepath.Dir(local), 0o755); err != nil {

@@ -394,7 +394,6 @@ func collectPlatformHarnessFiles(
 		{"runner.log", 2 << 20},
 		{"response.json", maxAdapterResultBytes},
 		{RunnerTelemetryArtifact, maxAdapterResultBytes},
-		{"cursor-telemetry.json", maxAdapterResultBytes},
 	}
 	files := []agentruntime.RunFile{}
 	for _, item := range limits {

@@ -56,12 +56,11 @@ func SkillPath(name string) (string, error) {
 	if defaultHome, err := contracts.SkillHome(); err == nil {
 		addRoot(defaultHome)
 	}
-	if cursorHome := strings.TrimSpace(os.Getenv("CURSOR_HOME")); cursorHome != "" {
-		addRoot(cursorHome)
+	if skillHome := strings.TrimSpace(os.Getenv("TAYAMA_SKILL_HOME")); skillHome != "" {
+		addRoot(skillHome)
 	}
 	home, _ := os.UserHomeDir()
 	if home != "" {
-		addRoot(filepath.Join(home, ".cursor"))
 		addRoot(filepath.Join(home, ".codex"))
 		candidates = append(candidates,
 			filepath.Join(home, ".agents", "skills", name, "SKILL.md"),

@@ -224,19 +224,19 @@ func TestQualityBindingAndEvidenceBoundariesAreStrict(t *testing.T) {
 func TestVerifyQualitySkillRejectsSymlinkAncestors(t *testing.T) {
 	base := t.TempDir()
 	repo := filepath.Join(base, "repo")
-	realHome := filepath.Join(base, "real-cursor-home")
+	realHome := filepath.Join(base, "real-skill-home")
 	if err := os.MkdirAll(filepath.Join(repo), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	writeWorkflowTestFile(
 		t, realHome, "skills/harness-quality/SKILL.md", "# Trusted harness-quality\n",
 	)
-	linkedHome := filepath.Join(base, "linked-cursor-home")
+	linkedHome := filepath.Join(base, "linked-skill-home")
 	if err := os.Symlink(realHome, linkedHome); err != nil {
 		t.Skipf("当前环境不能创建符号链接：%v", err)
 	}
 
-	t.Run("cursor home ancestor", func(t *testing.T) {
+	t.Run("skill home ancestor", func(t *testing.T) {
 		t.Setenv("TAYAMA_SKILL_HOME", linkedHome)
 		_, _, err := verifyQualitySkill(
 			repo, filepath.Join(linkedHome, "skills", qualityHarnessName, "SKILL.md"),
@@ -246,7 +246,7 @@ func TestVerifyQualitySkillRejectsSymlinkAncestors(t *testing.T) {
 		}
 	})
 
-	t.Run("skill ancestor inside cursor home", func(t *testing.T) {
+	t.Run("skill ancestor inside configured home", func(t *testing.T) {
 		innerHome := filepath.Join(base, "inner-home")
 		externalSkills := filepath.Join(base, "external-skills")
 		if err := os.MkdirAll(innerHome, 0o755); err != nil {
@@ -267,16 +267,6 @@ func TestVerifyQualitySkillRejectsSymlinkAncestors(t *testing.T) {
 		}
 	})
 
-	t.Run("legacy cursor home fallback", func(t *testing.T) {
-		t.Setenv("TAYAMA_SKILL_HOME", "")
-		t.Setenv("CURSOR_HOME", realHome)
-		_, digest, err := verifyQualitySkill(
-			repo, filepath.Join(realHome, "skills", qualityHarnessName, "SKILL.md"),
-		)
-		if err != nil || digest == "" {
-			t.Fatalf("旧 CURSOR_HOME 兼容路径失效：digest=%q err=%v", digest, err)
-		}
-	})
 }
 
 func TestQualityAdmissionRejectsWrongCommit(t *testing.T) {

@@ -94,7 +94,11 @@ type Signal struct {
 }
 
 func LoadSession(path string) (Session, error) {
-	return LoadSessionWithFormat(path, SessionFormatAuto)
+	data, err := readSessionFile(path)
+	if err != nil {
+		return Session{}, err
+	}
+	return decodeSession(data)
 }
 
 func readSessionFile(path string) ([]byte, error) {

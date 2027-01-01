@@ -71,17 +71,17 @@ func TestEvaluateGraderResponseRejectsInvalidContract(t *testing.T) {
 
 func TestCombineAdapterCostsPreservesTelemetrySources(t *testing.T) {
 	first := AdapterCost{
-		Amount: 0.25, Currency: "usd", Known: true, Source: "cursor-cli-stream-json",
+		Amount: 0.25, Currency: "usd", Known: true, Source: "tayama-runner/v1",
 	}
 	second := AdapterCost{
-		Amount: 0.10, Currency: "USD", Known: true, Source: "cursor-cli-stream-json",
+		Amount: 0.10, Currency: "USD", Known: true, Source: "tayama-runner/v1",
 	}
 	combined, err := CombineAdapterCosts(first, second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if combined.Amount != 0.35 || combined.Currency != "USD" ||
-		combined.Source != "cursor-cli-stream-json" {
+		combined.Source != "tayama-runner/v1" {
 		t.Fatalf("相同遥测来源合并后必须保留：%+v", combined)
 	}
 
@@ -90,7 +90,7 @@ func TestCombineAdapterCostsPreservesTelemetrySources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if combined.Source != "cursor-cli-stream-json+runner-response" {
+	if combined.Source != "tayama-runner/v1+runner-response" {
 		t.Fatalf("不同遥测来源必须组合：%+v", combined)
 	}
 
@@ -99,7 +99,7 @@ func TestCombineAdapterCostsPreservesTelemetrySources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if combined.Source != "cursor-cli-stream-json" {
+	if combined.Source != "tayama-runner/v1" {
 		t.Fatalf("缺失来源不能覆盖已有遥测来源：%+v", combined)
 	}
 }

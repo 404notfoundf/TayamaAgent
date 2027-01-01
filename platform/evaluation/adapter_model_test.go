@@ -16,14 +16,14 @@ func TestRequestedModelMatchesNormalizedIdentity(t *testing.T) {
 		{
 			name:      "case and space hyphen normalization",
 			requested: "deepseek v3.2", model: AdapterModel{
-				Provider: "cursor", Name: "DeepSeek-V3.2",
+				Provider: "codex", Name: "DeepSeek-V3.2",
 			},
 			want: true,
 		},
 		{
 			name:      "provider qualified request",
-			requested: "Cursor/DeepSeek V3.2", model: AdapterModel{
-				Provider: "cursor", Name: "deepseek-v3.2",
+			requested: "Codex/DeepSeek V3.2", model: AdapterModel{
+				Provider: "codex", Name: "deepseek-v3.2",
 			},
 			want: true,
 		},
@@ -58,7 +58,7 @@ func TestRequestedModelMatchesNormalizedIdentity(t *testing.T) {
 		{
 			name:      "provider must match when requested",
 			requested: "other/model", model: AdapterModel{
-				Provider: "cursor", Name: "model",
+				Provider: "codex", Name: "model",
 			},
 			want: false,
 		},
@@ -120,7 +120,7 @@ func TestRequestedModelOverridesRunnerEnvironment(t *testing.T) {
 		evidenceDir: filepath.Join(root, "evidence"),
 		promptPath:  filepath.Join(root, "prompt.md"),
 		outputPath:  filepath.Join(root, "response.json"),
-		cursorHome:  filepath.Join(root, "cursor-home"),
+		skillHome:   filepath.Join(root, "skill-home"),
 	}
 	for _, test := range []struct {
 		agent string
@@ -150,9 +150,9 @@ func TestRequestedModelOverridesRunnerEnvironment(t *testing.T) {
 
 func TestTrustedAdapterEnforcesRequestedModel(t *testing.T) {
 	t.Run("matching normalized model", func(t *testing.T) {
-		request := adapterTestRequest(t, "trusted-stream")
+		request := adapterTestRequest(t, "trusted-codex-stream")
 		request.RequireTrustedTelemetry = true
-		request.RequestedModel = "composer 2.5  fast"
+		request.RequestedModel = "deepseek current"
 		execution := RunAgentAdapter(request)
 		if execution.Outcome != AdapterOutcomePass {
 			t.Fatalf("规范化后相同的模型被拒绝：%+v", execution)
@@ -160,13 +160,13 @@ func TestTrustedAdapterEnforcesRequestedModel(t *testing.T) {
 	})
 
 	t.Run("mismatched actual model", func(t *testing.T) {
-		request := adapterTestRequest(t, "trusted-stream")
+		request := adapterTestRequest(t, "trusted-codex-stream")
 		request.RequireTrustedTelemetry = true
 		request.RequestedModel = "deepseek-v3.2"
 		execution := RunAgentAdapter(request)
 		if execution.Outcome != AdapterOutcomePartial ||
 			!strings.Contains(execution.Reason, "实际模型") ||
-			!strings.Contains(execution.Reason, "Composer 2.5 Fast") {
+			!strings.Contains(execution.Reason, "deepseek-current") {
 			t.Fatalf("请求模型与实际模型不一致时未被拒绝：%+v", execution)
 		}
 		if AdapterOutputExists(request.EvidenceDir) {
@@ -175,7 +175,7 @@ func TestTrustedAdapterEnforcesRequestedModel(t *testing.T) {
 	})
 
 	t.Run("grader model mismatch", func(t *testing.T) {
-		request := adapterTestRequest(t, "trusted-grader-stream")
+		request := adapterTestRequest(t, "trusted-codex-grader-stream")
 		request.RequireTrustedTelemetry = true
 		request.RequestedModel = "another-model"
 		execution := RunGraderAdapter(request)
@@ -187,8 +187,8 @@ func TestTrustedAdapterEnforcesRequestedModel(t *testing.T) {
 
 	t.Run("advisor uses advisor environment", func(t *testing.T) {
 		t.Setenv(agentModelEnvironment, "wrong-primary-model")
-		t.Setenv(advisorModelEnvironment, "composer 2.5 fast")
-		request := adapterTestRequest(t, "trusted-stream")
+		t.Setenv(advisorModelEnvironment, "deepseek current")
+		request := adapterTestRequest(t, "trusted-codex-stream")
 		request.Agent = "test-advisor"
 		request.RequireTrustedTelemetry = true
 		execution := RunAgentAdapter(request)

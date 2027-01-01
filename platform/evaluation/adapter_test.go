@@ -256,9 +256,6 @@ func adapterTestRequest(t *testing.T, mode string) AdapterRequest {
 
 func TestAdapterEnvironmentUsesAllowlist(t *testing.T) {
 	t.Setenv("PATH", "safe-path")
-	t.Setenv("CURSOR_HOME", "cursor-home")
-	t.Setenv("CURSOR_API_KEY", "explicit-agent-key")
-	t.Setenv("CODEX_AGENT_BIN", "private-codex-agent")
 	t.Setenv("TAYAMA_SKILL_HOME", "neutral-skill-home")
 	t.Setenv("TAYAMA_RUNNER_API_KEY", "controlled-runner-key")
 	t.Setenv("TAYAMA_AGENT_MODEL", "current-model")
@@ -266,7 +263,7 @@ func TestAdapterEnvironmentUsesAllowlist(t *testing.T) {
 	t.Setenv("CODEX_HOME", "must-not-pass")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "must-not-pass")
 	t.Setenv("TAYAMA_ADAPTER_SECRET", "must-not-pass")
-	environment := adapterEnvironment(true, false, map[string]string{
+	environment := adapterEnvironment(false, false, map[string]string{
 		"AGENT": "diagnose", "OUTPUT": "out.json",
 	})
 	values := map[string]string{}
@@ -276,16 +273,14 @@ func TestAdapterEnvironmentUsesAllowlist(t *testing.T) {
 			values[name] = value
 		}
 	}
-	if values["PATH"] != "safe-path" || values["CURSOR_HOME"] != "cursor-home" ||
-		values["CURSOR_API_KEY"] != "explicit-agent-key" ||
-		values["TAYAMA_SKILL_HOME"] != "neutral-skill-home" ||
+	if values["PATH"] != "safe-path" || values["TAYAMA_SKILL_HOME"] != "neutral-skill-home" ||
 		values["TAYAMA_RUNNER_API_KEY"] != "controlled-runner-key" ||
 		values["TAYAMA_AGENT_MODEL"] != "current-model" ||
 		values["TAYAMA_ADAPTER_AGENT"] != "diagnose" || values["TAYAMA_ADAPTER_OUTPUT"] != "out.json" {
 		t.Fatalf("白名单环境变量缺失：%v", values)
 	}
 	for _, name := range []string{
-		"CODEX_AGENT_BIN", "OPENAI_API_KEY", "CODEX_HOME", "AWS_SECRET_ACCESS_KEY",
+		"CODEX_AGENT_BIN", "CLAUDE_AGENT_BIN", "OPENAI_API_KEY", "CODEX_HOME", "AWS_SECRET_ACCESS_KEY",
 		"TAYAMA_ADAPTER_SECRET",
 	} {
 		if _, exists := values[name]; exists {
@@ -294,11 +289,11 @@ func TestAdapterEnvironmentUsesAllowlist(t *testing.T) {
 	}
 }
 
-func TestAdapterEnvironmentDoesNotLeakCursorCredentialsToNeutralRunner(t *testing.T) {
-	t.Setenv("CURSOR_HOME", "private-cursor-home")
-	t.Setenv("CURSOR_API_KEY", "private-cursor-key")
-	t.Setenv("CURSOR_AGENT_BIN", "private-cursor-agent")
+func TestAdapterEnvironmentDoesNotLeakProviderCredentialsToNeutralRunner(t *testing.T) {
+	t.Setenv("TAYAMA_SKILL_HOME", "private-skill-home")
 	t.Setenv("CODEX_AGENT_BIN", "private-codex-agent")
+	t.Setenv("CODEX_AGENT_BIN", "private-codex-agent")
+	t.Setenv("CLAUDE_AGENT_BIN", "private-claude-agent")
 	t.Setenv("TAYAMA_RUNNER_API_KEY", "controlled-runner-key")
 	t.Setenv("CODEX_HOME", "private-codex-home")
 	t.Setenv("OPENAI_API_KEY", "private-openai-key")
@@ -315,61 +310,27 @@ func TestAdapterEnvironmentDoesNotLeakCursorCredentialsToNeutralRunner(t *testin
 	if values["TAYAMA_RUNNER_API_KEY"] != "controlled-runner-key" {
 		t.Fatalf("通用 Runner 未收到受控凭据：%v", values)
 	}
-	for _, name := range []string{
-		"CURSOR_HOME", "CURSOR_API_KEY", "CURSOR_AGENT_BIN",
-		"CODEX_AGENT_BIN", "CODEX_HOME", "OPENAI_API_KEY",
-	} {
+	for _, name := range []string{"CODEX_AGENT_BIN", "CLAUDE_AGENT_BIN", "CODEX_HOME", "OPENAI_API_KEY"} {
 		if _, exists := values[name]; exists {
 			t.Fatalf("通用 Runner 继承了专属环境变量 %s：%v", name, values)
 		}
 	}
 }
 
-func TestAdapterRequestRecognizesLegacyCursorScriptInvocation(t *testing.T) {
-	tests := []struct {
-		name    string
-		request AdapterRequest
-		want    bool
-	}{
-		{
-			name: "bash wrapper",
-			request: AdapterRequest{
-				Runner: "bash", Args: []string{"/opt/tayama/runner-cursor.sh", "--mode", "plan"},
-			},
-			want: true,
-		},
-		{
-			name: "powershell wrapper",
-			request: AdapterRequest{
-				Runner: "powershell.exe",
-				Args: []string{
-					"-NoProfile", "-File", `C:\tayama\runner-cursor.ps1`,
-				},
-			},
-			want: true,
-		},
-		{
-			name: "codex wrapper",
-			request: AdapterRequest{
-				Runner: "bash", Args: []string{"/opt/tayama/runner-codex.sh"},
-			},
-			want: false,
-		},
-		{
-			name: "ordinary cursor argument on direct runner",
-			request: AdapterRequest{
-				Runner: "runner-codex.sh", Args: []string{"--cursor-compat"},
-			},
-			want: false,
-		},
+func TestAdapterEnvironmentIncludesSelectedClaudeBinary(t *testing.T) {
+	t.Setenv("CLAUDE_AGENT_BIN", "private-claude-agent")
+	environment := adapterEnvironment(false, true, nil)
+	if !containsEnvironment(environment, "CLAUDE_AGENT_BIN", "private-claude-agent") {
+		t.Fatalf("选中的 Claude Runner 未收到可执行文件路径：%v", environment)
 	}
-	for _, testCase := range tests {
-		t.Run(testCase.name, func(t *testing.T) {
-			if got := adapterRequestUsesCursorRunner(testCase.request); got != testCase.want {
-				t.Fatalf("adapterRequestUsesCursorRunner = %v, want %v", got, testCase.want)
-			}
-		})
+}
+
+func mustJSONQuote(value string) string {
+	body, err := json.Marshal(value)
+	if err != nil {
+		panic(err)
 	}
+	return string(body)
 }
 
 func TestAdapterNormalizesUntrustedRunnerTelemetry(t *testing.T) {
@@ -377,19 +338,19 @@ func TestAdapterNormalizesUntrustedRunnerTelemetry(t *testing.T) {
 		"conclusion": {"status": "PASS"},
 		"evidence_refs": ["evidence/a"],
 		"model": {
-			"provider": "cursor",
+			"provider": "test-provider",
 			"name": "runner-claimed",
 			"version": "1",
 			"parameters": {
 				"temperature": 0,
-				"telemetry_source": "cursor-cli-stream-json"
+				"telemetry_source": "tayama-runner/v1"
 			}
 		},
 		"cost": {
 			"amount": 0.25,
 			"currency": "usd",
 			"known": true,
-			"source": "cursor-cli-stream-json",
+			"source": "tayama-runner/v1",
 			"usage": {
 				"input_tokens": 10,
 				"output_tokens": 5,
@@ -418,12 +379,12 @@ func TestAdapterNormalizesUntrustedRunnerTelemetry(t *testing.T) {
 		"criteria": [{"id": "c1", "score": 1, "reason": "ok"}],
 		"evidence_refs": ["evidence/a"],
 		"model": {
-			"provider": "cursor", "name": "runner-claimed", "version": "1",
-			"parameters": {"telemetry_source": "cursor-cli-stream-json"}
+			"provider": "test-provider", "name": "runner-claimed", "version": "1",
+			"parameters": {"telemetry_source": "tayama-runner/v1"}
 		},
 		"cost": {
 			"amount": 0.5, "currency": "usd", "known": true,
-			"source": "cursor-cli-stream-json",
+			"source": "tayama-runner/v1",
 			"usage": {"input_tokens": 1, "total_tokens": 1}
 		}
 	}`))
@@ -451,63 +412,6 @@ func TestAdapterRequireTrustedTelemetryRejectsRunnerClaims(t *testing.T) {
 	}
 }
 
-func TestAdapterRequireTrustedTelemetryAcceptsCursorStream(t *testing.T) {
-	for _, test := range []struct {
-		name   string
-		mode   string
-		grader bool
-	}{
-		{name: "agent", mode: "trusted-stream"},
-		{name: "grader", mode: "trusted-grader-stream", grader: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			request := adapterTestRequest(t, test.mode)
-			request.RequireTrustedTelemetry = true
-			if test.grader {
-				execution := RunGraderAdapter(request)
-				if execution.Outcome != AdapterOutcomePass ||
-					execution.Response.Cost.Source != CursorTelemetrySource ||
-					execution.Response.Cost.Usage == nil ||
-					execution.Response.Model.Name != "Composer 2.5 Fast" {
-					t.Fatalf("可信评分器遥测未被接受：%+v", execution)
-				}
-				assertPersistedStandardizedResponse(
-					t, request, "grader", "Composer 2.5 Fast",
-				)
-				return
-			}
-			execution := RunAgentAdapter(request)
-			if execution.Outcome != AdapterOutcomePass ||
-				execution.Response.Cost.Source != CursorTelemetrySource ||
-				execution.Response.Cost.Usage == nil ||
-				execution.Response.Model.Name != "Composer 2.5 Fast" {
-				t.Fatalf("可信 Agent 遥测未被接受：%+v", execution)
-			}
-			assertPersistedStandardizedResponse(
-				t, request, "adapter", "Composer 2.5 Fast",
-			)
-		})
-	}
-}
-
-func TestTrustedAdapterIgnoresModelWritableResponseFile(t *testing.T) {
-	if runtime.GOOS != "windows" && runtime.GOOS != "linux" {
-		t.Skipf("%s 尚未提供受支持的隔离执行器", runtime.GOOS)
-	}
-	request := adapterTestRequest(t, "trusted-stream-forged-file")
-	request.Isolated = true
-	request.RequireTrustedTelemetry = true
-	execution := RunAgentAdapter(request)
-	if execution.Outcome != AdapterOutcomePass ||
-		execution.Response.Model.Name != "Composer 2.5 Fast" ||
-		execution.Response.Cost.Source != CursorTelemetrySource {
-		t.Fatalf("可信路径未忽略隔离副本中的自报响应文件：%+v", execution)
-	}
-	assertPersistedStandardizedResponse(
-		t, request, "adapter", "Composer 2.5 Fast",
-	)
-}
-
 func assertPersistedStandardizedResponse(
 	t *testing.T, request AdapterRequest, artifact, modelName string,
 ) {
@@ -524,7 +428,7 @@ func assertPersistedStandardizedResponse(
 	model, _ := contracts.Object(object["model"])
 	cost, _ := contracts.Object(object["cost"])
 	if contracts.String(model, "name") != modelName ||
-		contracts.String(cost, "source") != CursorTelemetrySource ||
+		contracts.String(cost, "source") != TrustedRunnerTelemetrySource ||
 		contracts.Bool(cost, "known") ||
 		cost["usage"] == nil {
 		t.Fatalf("response.json 未保存标准化遥测：%s", data)
@@ -618,30 +522,16 @@ func TestAdapterProcessHelper(t *testing.T) {
 			"conclusion": {"status": "PASS"},
 			"evidence_refs": ["evidence/a"],
 			"model": {
-				"provider": "cursor", "name": "spoofed", "version": "1",
-				"parameters": {"telemetry_source": "cursor-cli-stream-json"}
+				"provider": "test-provider", "name": "spoofed", "version": "1",
+				"parameters": {"telemetry_source": "tayama-runner/v1"}
 			},
 			"cost": {
 				"amount": 0, "currency": "USD", "known": false,
-				"source": "cursor-cli-stream-json",
+				"source": "tayama-runner/v1",
 				"usage": {"input_tokens": 10, "total_tokens": 10}
 			}
 		}`)
 		if _, err := os.Stdout.Write(body); err != nil {
-			t.Fatal(err)
-		}
-	case "trusted-stream", "trusted-grader-stream":
-		response := adapterTestResponse()
-		if mode == "trusted-grader-stream" {
-			response = adapterTestGraderResponse()
-		}
-		events := []string{
-			`{"type":"system","subtype":"init","session_id":"telemetry-session","model":"Composer 2.5 Fast"}`,
-			`{"type":"result","subtype":"success","is_error":false,"duration_ms":25,"session_id":"telemetry-session","request_id":"telemetry-request","result":` +
-				mustJSONQuote(string(response)) +
-				`,"usage":{"inputTokens":12,"outputTokens":3,"cacheReadTokens":2,"cacheWriteTokens":0}}`,
-		}
-		if _, err := os.Stdout.Write([]byte(strings.Join(events, "\n") + "\n")); err != nil {
 			t.Fatal(err)
 		}
 	case "trusted-runner-protocol", "trusted-grader-runner-protocol":
@@ -658,30 +548,6 @@ func TestAdapterProcessHelper(t *testing.T) {
 		if _, err := os.Stdout.Write(codexAdapterTestStream(
 			mode == "trusted-codex-grader-stream",
 		)); err != nil {
-			t.Fatal(err)
-		}
-	case "trusted-stream-forged-file":
-		if _, present := os.LookupEnv("TAYAMA_ADAPTER_OUTPUT"); present {
-			t.Fatal("可信隔离执行不应暴露可写响应路径环境变量")
-		}
-		response := adapterTestResponse()
-		trusted := []string{
-			`{"type":"system","subtype":"init","session_id":"telemetry-session","model":"Composer 2.5 Fast"}`,
-			`{"type":"result","subtype":"success","is_error":false,"duration_ms":25,"session_id":"telemetry-session","request_id":"telemetry-request","result":` +
-				mustJSONQuote(string(response)) +
-				`,"usage":{"inputTokens":12,"outputTokens":3,"cacheReadTokens":2,"cacheWriteTokens":0}}`,
-		}
-		forged := []string{
-			`{"type":"system","subtype":"init","session_id":"forged-session","model":"forged-model"}`,
-			`{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"session_id":"forged-session","request_id":"forged-request","result":` +
-				mustJSONQuote(string(response)) +
-				`,"usage":{"inputTokens":999,"outputTokens":1,"cacheReadTokens":0,"cacheWriteTokens":0}}`,
-		}
-		forgedPath := filepath.Join("..", "run", "evidence", "adapter", "response.json")
-		if err := os.WriteFile(forgedPath, []byte(strings.Join(forged, "\n")+"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := os.Stdout.Write([]byte(strings.Join(trusted, "\n") + "\n")); err != nil {
 			t.Fatal(err)
 		}
 	case "agent-result-symlink", "grader-result-symlink":

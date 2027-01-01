@@ -29,7 +29,7 @@ func looksLikeCodexStream(data []byte) bool {
 }
 
 func parseCodexStream(data []byte, grader bool) (*trustedRunnerEnvelope, string) {
-	if len(data) > MaxCursorStreamBytes {
+	if len(data) > MaxRunnerStreamBytes {
 		return nil, "Codex Runner 输出超过大小上限"
 	}
 	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
@@ -40,7 +40,7 @@ func parseCodexStream(data []byte, grader bool) (*trustedRunnerEnvelope, string)
 		sessionID    string
 		resultText   string
 		resultSeen   bool
-		usage        CursorUsage
+		usage        RunnerUsage
 		usageSeen    bool
 		turns        int64
 		toolCalls    []RunnerToolCall
@@ -65,7 +65,7 @@ func parseCodexStream(data []byte, grader bool) (*trustedRunnerEnvelope, string)
 			if metadataSeen || index != firstNonEmptyLine(lines) {
 				return nil, "Codex Runner metadata 必须只出现一次且位于首行"
 			}
-			if !cursorTelemetryExactKeys(
+			if !runnerTelemetryExactKeys(
 				event,
 				[]string{"type", "protocol", "model"},
 				nil,
@@ -199,7 +199,7 @@ func parseCodexStream(data []byte, grader bool) (*trustedRunnerEnvelope, string)
 
 func parseCodexModel(raw any) (AdapterModel, string) {
 	object, ok := contracts.Object(raw)
-	if !ok || !cursorTelemetryExactKeys(
+	if !ok || !runnerTelemetryExactKeys(
 		object,
 		[]string{"provider", "name", "version", "parameters"},
 		nil,
@@ -225,63 +225,63 @@ func parseCodexModel(raw any) (AdapterModel, string) {
 	return model, ""
 }
 
-func parseCodexUsage(raw any) (CursorUsage, string) {
+func parseCodexUsage(raw any) (RunnerUsage, string) {
 	object, ok := contracts.Object(raw)
 	if !ok {
-		return CursorUsage{}, "Codex Runner turn.completed 缺少 usage 对象"
+		return RunnerUsage{}, "Codex Runner turn.completed 缺少 usage 对象"
 	}
-	input, ok := cursorInt64(object, "input_tokens")
+	input, ok := runnerTelemetryInt64(object["input_tokens"])
 	if !ok {
-		return CursorUsage{}, "Codex Runner usage.input_tokens 无效"
+		return RunnerUsage{}, "Codex Runner usage.input_tokens 无效"
 	}
-	output, ok := cursorInt64(object, "output_tokens")
+	output, ok := runnerTelemetryInt64(object["output_tokens"])
 	if !ok {
-		return CursorUsage{}, "Codex Runner usage.output_tokens 无效"
+		return RunnerUsage{}, "Codex Runner usage.output_tokens 无效"
 	}
 	cached := int64(0)
 	if _, exists := object["cached_input_tokens"]; exists {
-		cached, ok = cursorInt64(object, "cached_input_tokens")
+		cached, ok = runnerTelemetryInt64(object["cached_input_tokens"])
 		if !ok {
-			return CursorUsage{}, "Codex Runner usage.cached_input_tokens 无效"
+			return RunnerUsage{}, "Codex Runner usage.cached_input_tokens 无效"
 		}
 	}
 	cacheWrite := int64(0)
 	if _, exists := object["cache_write_input_tokens"]; exists {
-		cacheWrite, ok = cursorInt64(object, "cache_write_input_tokens")
+		cacheWrite, ok = runnerTelemetryInt64(object["cache_write_input_tokens"])
 		if !ok {
-			return CursorUsage{}, "Codex Runner usage.cache_write_input_tokens 无效"
+			return RunnerUsage{}, "Codex Runner usage.cache_write_input_tokens 无效"
 		}
 	}
 	if cached > input {
-		return CursorUsage{}, "Codex Runner usage.cached_input_tokens 超过 usage.input_tokens"
+		return RunnerUsage{}, "Codex Runner usage.cached_input_tokens 超过 usage.input_tokens"
 	}
 	if cacheWrite > input-cached {
-		return CursorUsage{}, "Codex Runner usage.cache_write_input_tokens 与 cached_input_tokens 合计超过 input_tokens"
+		return RunnerUsage{}, "Codex Runner usage.cache_write_input_tokens 与 cached_input_tokens 合计超过 input_tokens"
 	}
 	reasoning := int64(0)
 	if _, exists := object["reasoning_output_tokens"]; exists {
-		reasoning, ok = cursorInt64(object, "reasoning_output_tokens")
+		reasoning, ok = runnerTelemetryInt64(object["reasoning_output_tokens"])
 		if !ok {
-			return CursorUsage{}, "Codex Runner usage.reasoning_output_tokens 无效"
+			return RunnerUsage{}, "Codex Runner usage.reasoning_output_tokens 无效"
 		}
 	}
 	total := input + output
 	if _, exists := object["total_tokens"]; exists {
-		total, ok = cursorInt64(object, "total_tokens")
+		total, ok = runnerTelemetryInt64(object["total_tokens"])
 		if !ok || total < input+output {
-			return CursorUsage{}, "Codex Runner usage.total_tokens 无效"
+			return RunnerUsage{}, "Codex Runner usage.total_tokens 无效"
 		}
 	}
-	usage := CursorUsage{
+	usage := RunnerUsage{
 		InputTokens: input - cached - cacheWrite, OutputTokens: output,
 		CacheReadTokens: cached, CacheWriteTokens: cacheWrite,
 		ReasoningTokens: reasoning, TotalTokens: total,
 	}
 	if err := ValidateRunnerUsage(usage); err != nil {
-		return CursorUsage{}, "Codex Runner Token 用量无效：" + err.Error()
+		return RunnerUsage{}, "Codex Runner Token 用量无效：" + err.Error()
 	}
 	if usage.TotalTokens <= 0 || usage.InputTokens+usage.OutputTokens <= 0 {
-		return CursorUsage{}, "Codex Runner Token 用量必须大于 0"
+		return RunnerUsage{}, "Codex Runner Token 用量必须大于 0"
 	}
 	return usage, ""
 }
@@ -313,7 +313,7 @@ func codexPayload(text string, grader bool) (map[string]any, string) {
 		required = []string{"criteria", "evidence_refs"}
 	}
 	allowed := append(append([]string{}, required...), "model", "cost")
-	if !cursorTelemetryExactKeys(object, required, allowed[len(required):]) {
+	if !runnerTelemetryExactKeys(object, required, allowed[len(required):]) {
 		return nil, "Codex Runner 最终响应字段不完整或包含未知字段"
 	}
 	payload := map[string]any{

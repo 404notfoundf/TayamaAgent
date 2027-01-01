@@ -81,7 +81,7 @@ func CheckBacktestCaseBudget(cost AdapterCost, budget *float64) (bool, error) {
 // TrustedRunnerUnknownCost reports whether cost is validated Runner telemetry
 // with positive Token usage but no trusted USD amount.
 func TrustedRunnerUnknownCost(cost AdapterCost) bool {
-	if (cost.Source != TrustedRunnerTelemetrySource && cost.Source != CursorTelemetrySource) ||
+	if cost.Source != TrustedRunnerTelemetrySource ||
 		cost.Known || cost.Amount != 0 ||
 		!strings.EqualFold(cost.Currency, "USD") || cost.Usage == nil {
 		return false
@@ -91,7 +91,7 @@ func TrustedRunnerUnknownCost(cost AdapterCost) bool {
 		strings.TrimSpace(usage.RequestID) == "" {
 		return false
 	}
-	if err := ValidateCursorUsage(CursorUsage{
+	if err := ValidateRunnerUsage(RunnerUsage{
 		InputTokens:      usage.InputTokens,
 		OutputTokens:     usage.OutputTokens,
 		CacheReadTokens:  usage.CacheReadTokens,
@@ -104,11 +104,6 @@ func TrustedRunnerUnknownCost(cost AdapterCost) bool {
 	return usage.TotalTokens > 0 && usage.InputTokens+usage.OutputTokens > 0
 }
 
-// TrustedCursorUnknownCost preserves the previous name for stored callers.
-func TrustedCursorUnknownCost(cost AdapterCost) bool {
-	return TrustedRunnerUnknownCost(cost)
-}
-
 // ExemptCaseUSDBudgetForTrustedRunner reports whether an agent may skip the
 // legacy Case-level budget_usd check. An explicit suite USD budget is never
 // exempted, and skipping requires a positive suite Token budget.
@@ -119,13 +114,4 @@ func ExemptCaseUSDBudgetForTrustedRunner(
 ) bool {
 	return suiteBudgetUSD == nil && suiteBudgetTokens > 0 &&
 		cost != nil && TrustedRunnerUnknownCost(*cost)
-}
-
-// ExemptCaseUSDBudgetForTrustedCursor preserves the previous name for stored callers.
-func ExemptCaseUSDBudgetForTrustedCursor(
-	cost *AdapterCost,
-	suiteBudgetUSD *float64,
-	suiteBudgetTokens int64,
-) bool {
-	return ExemptCaseUSDBudgetForTrustedRunner(cost, suiteBudgetUSD, suiteBudgetTokens)
 }

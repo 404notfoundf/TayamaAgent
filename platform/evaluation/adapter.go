@@ -20,7 +20,6 @@ const (
 	AdapterOutcomePass    = "PASS"
 	AdapterOutcomePartial = "PARTIAL"
 	AdapterOutcomeNotRun  = "NOT_RUN"
-	CursorTelemetrySource = "cursor-cli-stream-json"
 	RunnerResponseSource  = "runner-response"
 	maxAdapterLogBytes    = 1 << 20
 	maxAdapterResultBytes = 4 << 20
@@ -118,7 +117,7 @@ func adapterValueEnvironment(name, value string) string {
 	return name + "=" + value
 }
 
-func adapterEnvironment(includeCursor, includeCodex bool, values map[string]string) []string {
+func adapterEnvironment(includeCodex, includeClaude bool, values map[string]string) []string {
 	allowed := map[string]bool{
 		"PATH": true, "PATHEXT": true, "SYSTEMROOT": true, "WINDIR": true,
 		"COMSPEC": true, "SYSTEMDRIVE": true, "PROGRAMFILES": true,
@@ -130,13 +129,11 @@ func adapterEnvironment(includeCursor, includeCodex bool, values map[string]stri
 		"TAYAMA_AGENT_MODEL": true, "TAYAMA_ADVISOR_MODEL": true,
 		"TAYAMA_SKILL_HOME": true,
 	}
-	if includeCursor {
-		allowed["CURSOR_AGENT_BIN"] = true
-		allowed["CURSOR_HOME"] = true
-		allowed["CURSOR_API_KEY"] = true
-	}
 	if includeCodex {
 		allowed["CODEX_AGENT_BIN"] = true
+	}
+	if includeClaude {
+		allowed["CLAUDE_AGENT_BIN"] = true
 	}
 	result := make([]string, 0, len(allowed)+7)
 	seen := map[string]bool{}
@@ -161,21 +158,21 @@ func adapterEnvironment(includeCursor, includeCodex bool, values map[string]stri
 	return result
 }
 
-func adapterRequestUsesCursorRunner(request AdapterRequest) bool {
-	if adapterRequestRunnerFamily(request) == "cursor" {
-		return true
-	}
-	return adapterRunnerMatchesBinary(
-		request.Runner, strings.TrimSpace(os.Getenv("CURSOR_AGENT_BIN")),
-	)
-}
-
 func adapterRequestUsesCodexRunner(request AdapterRequest) bool {
 	if adapterRequestRunnerFamily(request) == "codex" {
 		return true
 	}
 	return adapterRunnerMatchesBinary(
 		request.Runner, strings.TrimSpace(os.Getenv("CODEX_AGENT_BIN")),
+	)
+}
+
+func adapterRequestUsesClaudeRunner(request AdapterRequest) bool {
+	if adapterRequestRunnerFamily(request) == "claude" {
+		return true
+	}
+	return adapterRunnerMatchesBinary(
+		request.Runner, strings.TrimSpace(os.Getenv("CLAUDE_AGENT_BIN")),
 	)
 }
 
@@ -209,10 +206,10 @@ func adapterRequestRunnerFamily(request AdapterRequest) string {
 	}
 	for _, name := range names {
 		switch {
-		case strings.Contains(name, "cursor") || name == "agent":
-			return "cursor"
 		case strings.Contains(name, "codex"):
 			return "codex"
+		case strings.Contains(name, "claude"):
+			return "claude"
 		}
 	}
 	return ""
@@ -363,7 +360,7 @@ func decodeGraderResponse(data []byte) (GraderResponse, string) {
 
 func normalizeUntrustedRunnerTelemetry(model *AdapterModel, cost *AdapterCost) {
 	for key := range model.Parameters {
-		if normalizeCursorName(key) == normalizeCursorName("telemetry_source") {
+		if normalizeRunnerName(key) == normalizeRunnerName("telemetry_source") {
 			delete(model.Parameters, key)
 		}
 	}
@@ -375,7 +372,7 @@ func normalizeUntrustedRunnerTelemetry(model *AdapterModel, cost *AdapterCost) {
 
 func trustedAdapterTelemetryProblem(model AdapterModel, cost AdapterCost) string {
 	source := strings.TrimSpace(cost.Source)
-	if source != CursorTelemetrySource && source != TrustedRunnerTelemetrySource {
+	if source != TrustedRunnerTelemetrySource {
 		return "缺少受信 Runner 遥测"
 	}
 	if strings.TrimSpace(contracts.String(model.Parameters, "telemetry_source")) != source {
@@ -389,10 +386,6 @@ func trustedAdapterTelemetryProblem(model AdapterModel, cost AdapterCost) string
 		strings.TrimSpace(model.Version) == "" {
 		return "Runner 遥测缺少实际模型身份"
 	}
-	if source == CursorTelemetrySource &&
-		(cost.Known || cost.Amount != 0 || !strings.EqualFold(cost.Currency, "USD")) {
-		return "Cursor stream-json 遥测的成本元数据无效"
-	}
 	if source == TrustedRunnerTelemetrySource {
 		if !strings.EqualFold(cost.Currency, "USD") && cost.Known {
 			return "通用 Runner 的已知成本币种无效"
@@ -405,7 +398,7 @@ func trustedAdapterTelemetryProblem(model AdapterModel, cost AdapterCost) string
 		strings.TrimSpace(cost.Usage.RequestID) == "" {
 		return "Runner 遥测缺少会话或请求身份"
 	}
-	if err := ValidateRunnerUsage(CursorUsage{
+	if err := ValidateRunnerUsage(RunnerUsage{
 		InputTokens:      cost.Usage.InputTokens,
 		OutputTokens:     cost.Usage.OutputTokens,
 		CacheReadTokens:  cost.Usage.CacheReadTokens,
@@ -527,8 +520,8 @@ func runAdapterProcess(request AdapterRequest, workspace *adapterWorkspace) adap
 	process.Dir = request.RepoDir
 	process.Stdin = strings.NewReader(request.Prompt)
 	process.Env = adapterEnvironment(
-		adapterRequestUsesCursorRunner(request),
 		adapterRequestUsesCodexRunner(request),
+		adapterRequestUsesClaudeRunner(request),
 		map[string]string{
 			"AGENT": request.Agent, "CASE": request.CaseName, "REPO": request.RepoDir,
 			"EVIDENCE": workspace.evidenceDir, "PROMPT": workspace.path(workspace.promptRel),
@@ -549,7 +542,7 @@ func runAdapterProcess(request AdapterRequest, workspace *adapterWorkspace) adap
 	stderr := agentruntime.NewTailBuffer(maxAdapterLogBytes)
 	var trustedStream *agentruntime.PrefixBuffer
 	if request.RequireTrustedTelemetry {
-		trustedStream = agentruntime.NewPrefixBuffer(MaxCursorStreamBytes)
+		trustedStream = agentruntime.NewPrefixBuffer(MaxRunnerStreamBytes)
 		process.Stdout = trustedStream
 	} else {
 		process.Stdout = stdout
@@ -605,7 +598,7 @@ func runAdapterProcess(request AdapterRequest, workspace *adapterWorkspace) adap
 		}
 	}
 	if trustedStream != nil {
-		if trustedStream.Truncated() || len(trustedStream.Bytes()) > MaxCursorStreamBytes {
+		if trustedStream.Truncated() || len(trustedStream.Bytes()) > MaxRunnerStreamBytes {
 			reason := "可信适配器标准输出超过大小上限"
 			if logError != "" {
 				reason += "；" + logError
@@ -682,26 +675,17 @@ func runAgentAdapterAt(request AdapterRequest, artifactDirectory string) Adapter
 		return AdapterExecution{Outcome: process.Outcome, Reason: process.Reason, DurationMS: process.DurationMS}
 	}
 	data := process.Data
-	responseData, cursor, runner, streamProblem := unpackTrustedAdapterOutput(data, false)
+	responseData, runner, streamProblem := unpackTrustedAdapterOutput(data, false)
 	if streamProblem != "" {
 		return AdapterExecution{
 			Outcome: AdapterOutcomePartial, Reason: streamProblem,
 			DurationMS: process.DurationMS,
 		}
 	}
-	if cursor != nil || runner != nil {
+	if runner != nil {
 		data = responseData
 	}
 	response, problem := decodeAdapterResponse(data)
-	if problem == "" && cursor != nil {
-		var telemetryProblem string
-		response, telemetryProblem = applyCursorTelemetry(
-			response, *cursor,
-		)
-		if telemetryProblem != "" {
-			problem = telemetryProblem
-		}
-	}
 	if problem == "" && runner != nil {
 		response = applyTrustedRunnerTelemetry(response, runner.Telemetry)
 	}
@@ -715,18 +699,6 @@ func runAgentAdapterAt(request AdapterRequest, artifactDirectory string) Adapter
 	if problem == "" {
 		if writeErr := persistAdapterResponse(workspace, response); writeErr != nil {
 			problem = "无法保存适配器结论：" + writeErr.Error()
-		}
-		if cursor != nil {
-			if writeErr := persistCursorTelemetry(workspace, *cursor); writeErr != nil {
-				problem = "无法保存 Cursor 遥测：" + writeErr.Error()
-			}
-		}
-		if problem == "" && cursor != nil {
-			if writeErr := persistRunnerTelemetry(
-				workspace, runnerTelemetryFromCursor(response, *cursor),
-			); writeErr != nil {
-				problem = "无法保存 Runner 遥测：" + writeErr.Error()
-			}
 		}
 		if problem == "" && runner != nil {
 			if writeErr := persistRunnerTelemetry(workspace, runner.Telemetry); writeErr != nil {
@@ -762,26 +734,17 @@ func RunGraderAdapter(request AdapterRequest) GraderExecution {
 		return GraderExecution{Outcome: process.Outcome, Reason: process.Reason, DurationMS: process.DurationMS}
 	}
 	data := process.Data
-	responseData, cursor, runner, streamProblem := unpackTrustedAdapterOutput(data, true)
+	responseData, runner, streamProblem := unpackTrustedAdapterOutput(data, true)
 	if streamProblem != "" {
 		return GraderExecution{
 			Outcome: AdapterOutcomePartial, Reason: streamProblem,
 			DurationMS: process.DurationMS,
 		}
 	}
-	if cursor != nil || runner != nil {
+	if runner != nil {
 		data = responseData
 	}
 	response, problem := decodeGraderResponse(data)
-	if problem == "" && cursor != nil {
-		var telemetryProblem string
-		response, telemetryProblem = applyCursorGraderTelemetry(
-			response, *cursor,
-		)
-		if telemetryProblem != "" {
-			problem = telemetryProblem
-		}
-	}
 	if problem == "" && runner != nil {
 		response = applyTrustedRunnerGraderTelemetry(response, runner.Telemetry)
 	}
@@ -795,20 +758,6 @@ func RunGraderAdapter(request AdapterRequest) GraderExecution {
 	if problem == "" {
 		if writeErr := persistAdapterResponse(workspace, response); writeErr != nil {
 			problem = "无法保存评分器结论：" + writeErr.Error()
-		}
-		if cursor != nil {
-			if writeErr := persistCursorTelemetry(workspace, *cursor); writeErr != nil {
-				problem = "无法保存 Cursor 遥测：" + writeErr.Error()
-			}
-		}
-		if problem == "" && cursor != nil {
-			if writeErr := persistRunnerTelemetry(
-				workspace, runnerTelemetryFromCursor(AdapterResponse{
-					Model: response.Model, Cost: response.Cost,
-				}, *cursor),
-			); writeErr != nil {
-				problem = "无法保存 Runner 遥测：" + writeErr.Error()
-			}
 		}
 		if problem == "" && runner != nil {
 			if writeErr := persistRunnerTelemetry(workspace, runner.Telemetry); writeErr != nil {
@@ -902,8 +851,7 @@ func resolveSkillPath(explicit, agent string) (string, error) {
 	}
 	if home != "" {
 		for _, root := range []string{
-			strings.TrimSpace(os.Getenv("CURSOR_HOME")),
-			filepath.Join(home, ".cursor"),
+			strings.TrimSpace(os.Getenv("TAYAMA_SKILL_HOME")),
 			filepath.Join(home, ".codex"),
 			filepath.Join(home, ".agents"),
 		} {
@@ -918,7 +866,6 @@ func resolveSkillPath(explicit, agent string) (string, error) {
 			filepath.Dir(filepath.Dir(executable)),
 		} {
 			addRoot(root)
-			addRoot(filepath.Join(root, ".cursor"))
 		}
 	}
 	for _, candidate := range candidates {

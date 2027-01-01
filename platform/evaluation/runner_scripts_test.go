@@ -18,7 +18,7 @@ func TestRunnerScriptsMapOnlyControlledCredentials(t *testing.T) {
 		{
 			name: "runner-codex.sh",
 			required: []string{
-				"TAYAMA_RUNNER_API_KEY", "login --with-api-key",
+				"TAYAMA_RUNNER_API_KEY", "TAYAMA_RUNNER_AUTH_FILE", "login --with-api-key",
 				"CODEX_HOME", "--ignore-user-config", "unset TAYAMA_RUNNER_API_KEY",
 				"--sandbox read-only", "--ephemeral",
 			},
@@ -26,27 +26,31 @@ func TestRunnerScriptsMapOnlyControlledCredentials(t *testing.T) {
 		{
 			name: "runner-codex.ps1",
 			required: []string{
-				"TAYAMA_RUNNER_API_KEY", "login", "--with-api-key",
+				"TAYAMA_RUNNER_API_KEY", "TAYAMA_RUNNER_AUTH_FILE", "login", "--with-api-key",
 				"CODEX_HOME", "--ignore-user-config", "Remove-Item Env:TAYAMA_RUNNER_API_KEY",
 				"--sandbox", "read-only", "--ephemeral",
 			},
 		},
 		{
-			name: "runner-cursor.sh",
+			name: "runner-claude.sh",
 			required: []string{
-				"TAYAMA_RUNNER_API_KEY", "CURSOR_API_KEY", "unset TAYAMA_RUNNER_API_KEY",
+				"CLAUDE_CONFIG_DIR", "TAYAMA_RUNNER_AUTH_FILE", "ANTHROPIC_API_KEY",
+				"--output-format stream-json", "--permission-mode plan",
+				"--no-session-persistence", "claude-code-stream-json",
 			},
 		},
 		{
-			name: "runner-cursor.ps1",
+			name: "runner-claude.ps1",
 			required: []string{
-				"TAYAMA_RUNNER_API_KEY", "CURSOR_API_KEY", "Remove-Item Env:TAYAMA_RUNNER_API_KEY",
+				"CLAUDE_CONFIG_DIR", "TAYAMA_RUNNER_AUTH_FILE", "ANTHROPIC_API_KEY",
+				"--output-format", "stream-json", "--permission-mode",
+				"--no-session-persistence", "claude-code-stream-json",
 			},
 		},
 		{
 			name: "runner-codex-legacy.sh",
 			required: []string{
-				"TAYAMA_RUNNER_API_KEY", "CURSOR_API_KEY", "login --with-api-key",
+				"TAYAMA_RUNNER_API_KEY", "login --with-api-key",
 				"CODEX_HOME", "--ignore-user-config", "--ignore-rules",
 				"--no-subagents", "--sandbox read-only", "--ephemeral",
 				"TAYAMA_ADAPTER_OUTPUT", "provider: \"codex\"", "currency: \"USD\"",
@@ -120,7 +124,7 @@ NODE
 		"PATH=" + os.Getenv("PATH"),
 		"TMPDIR=" + root,
 		"CODEX_AGENT_BIN=" + fakeCodex,
-		"CURSOR_API_KEY=legacy-controlled-key",
+		"TAYAMA_RUNNER_API_KEY=legacy-controlled-key",
 		"TAYAMA_ADAPTER_PROMPT=" + promptPath,
 		"TAYAMA_ADAPTER_OUTPUT=" + outputPath,
 		"TAYAMA_ADAPTER_AGENT=diagnose",

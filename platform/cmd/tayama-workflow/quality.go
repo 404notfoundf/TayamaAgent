@@ -425,11 +425,8 @@ func verifyQualityAdmission(
 func verifyQualitySkill(repoRoot, explicit string) (string, string, error) {
 	home := strings.TrimSpace(os.Getenv(contracts.SkillHomeEnv))
 	if home == "" {
-		home = strings.TrimSpace(os.Getenv("CURSOR_HOME"))
-	}
-	if home == "" {
 		return "", "", contracts.Errorf(
-			"隔离质量报告必须设置独立 %s（兼容旧 CURSOR_HOME）",
+			"隔离质量报告必须设置独立 %s",
 			contracts.SkillHomeEnv,
 		)
 	}
@@ -573,8 +570,7 @@ func validateQualityExecution(
 		return result, contracts.Errorf("隔离质量报告未返回 PASS")
 	}
 	cost := execution.Response.Cost
-	if cost.Source != evaluation.CursorTelemetrySource &&
-		cost.Source != evaluation.TrustedRunnerTelemetrySource {
+	if cost.Source != evaluation.TrustedRunnerTelemetrySource {
 		return result, contracts.Errorf(
 			"质量报告缺少可信 Runner 遥测，拒绝模型自报来源 %q", cost.Source,
 		)

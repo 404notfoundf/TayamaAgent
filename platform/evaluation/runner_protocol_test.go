@@ -90,15 +90,13 @@ func TestTrustedRunnerProtocolCompletesAgentAndGraderPaths(t *testing.T) {
 						Model: grader.Response.Model, Cost: grader.Response.Cost,
 					},
 				)
-				if err != nil || verified.Legacy ||
+				if err != nil ||
 					verified.ArtifactName() != RunnerTelemetryArtifact ||
 					verified.Source != TrustedRunnerTelemetrySource {
 					t.Fatalf("通用评分器遥测证据无效：%+v %v", verified, err)
 				}
-				if _, err := os.Stat(filepath.Join(
-					request.EvidenceDir, artifact, "cursor-telemetry.json",
-				)); !os.IsNotExist(err) {
-					t.Fatalf("通用评分器不应生成 Cursor 专属遥测：%v", err)
+				if _, err := os.Stat(filepath.Join(request.EvidenceDir, artifact, RunnerTelemetryArtifact)); err != nil {
+					t.Fatalf("通用评分器 Runner 遥测缺失：%v", err)
 				}
 				return
 			}
@@ -110,7 +108,7 @@ func TestTrustedRunnerProtocolCompletesAgentAndGraderPaths(t *testing.T) {
 			verified, err := ReadVerifiedRunnerTelemetry(
 				request.EvidenceDir, execution.Response,
 			)
-			if err != nil || verified.Legacy ||
+			if err != nil ||
 				verified.ArtifactName() != RunnerTelemetryArtifact ||
 				verified.Source != TrustedRunnerTelemetrySource {
 				t.Fatalf("通用 Agent 遥测证据无效：%+v %v", verified, err)
@@ -201,7 +199,7 @@ func TestCodexStreamCompletesAgentAndGraderPaths(t *testing.T) {
 			verified, err := readVerifiedRunnerTelemetryAt(
 				request.EvidenceDir, artifact, response,
 			)
-			if err != nil || verified.Legacy ||
+			if err != nil ||
 				verified.Source != TrustedRunnerTelemetrySource {
 				t.Fatalf("Codex Runner 证据无效：%+v %v", verified, err)
 			}
@@ -354,19 +352,6 @@ func TestReadVerifiedRunnerTelemetryPrefersAndBindsNeutralArtifact(t *testing.T)
 	if execution.Outcome != AdapterOutcomePass {
 		t.Fatalf("通用 Runner 未完成：%+v", execution)
 	}
-	legacyPath := filepath.Join(
-		request.EvidenceDir, "adapter", "cursor-telemetry.json",
-	)
-	if err := os.WriteFile(legacyPath, []byte(`{"tampered":true}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if verified, err := ReadVerifiedRunnerTelemetry(
-		request.EvidenceDir, execution.Response,
-	); err != nil || verified.Legacy ||
-		verified.ArtifactName() != RunnerTelemetryArtifact {
-		t.Fatalf("存在通用遥测时不应回退旧 Cursor 文件：%+v %v", verified, err)
-	}
-
 	neutralPath := filepath.Join(
 		request.EvidenceDir, "adapter", RunnerTelemetryArtifact,
 	)

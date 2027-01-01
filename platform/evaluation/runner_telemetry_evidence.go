@@ -1,7 +1,6 @@
 package evaluation
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -16,18 +15,13 @@ type VerifiedRunnerTelemetry struct {
 	Body   []byte
 	SHA256 string
 	Source string
-	Legacy bool
 }
 
-func (verified VerifiedRunnerTelemetry) ArtifactName() string {
-	if verified.Legacy {
-		return "cursor-telemetry.json"
-	}
+func (VerifiedRunnerTelemetry) ArtifactName() string {
 	return RunnerTelemetryArtifact
 }
 
-// ReadVerifiedRunnerTelemetry prefers runner-telemetry.json and falls back to
-// the historical Cursor filename for runs created before the neutral protocol.
+// ReadVerifiedRunnerTelemetry validates the standard Runner telemetry artifact.
 func ReadVerifiedRunnerTelemetry(
 	evidenceRoot string,
 	response AdapterResponse,
@@ -63,17 +57,7 @@ func readVerifiedRunnerTelemetryAt(
 	if !os.IsNotExist(err) {
 		return verified, contracts.Errorf("无法读取 Runner 遥测证据：%v", err)
 	}
-	legacy, legacyErr := readVerifiedCursorTelemetryAt(
-		evidenceRoot, artifactDirectory, response,
-	)
-	if legacyErr != nil {
-		return verified, legacyErr
-	}
-	verified.Body = legacy.Body
-	verified.SHA256 = legacy.SHA256
-	verified.Source = CursorTelemetrySource
-	verified.Legacy = true
-	return verified, nil
+	return verified, contracts.Errorf("Runner 遥测证据不存在")
 }
 
 func validateRunnerTelemetryBody(body []byte, response AdapterResponse) error {
@@ -84,15 +68,14 @@ func validateRunnerTelemetryBody(body []byte, response AdapterResponse) error {
 	if err != nil {
 		return contracts.Errorf("Runner 遥测证据不是严格 JSON 对象：%v", err)
 	}
-	if !cursorTelemetryExactKeys(telemetry, []string{
+	if !runnerTelemetryExactKeys(telemetry, []string{
 		"source", "model", "cost", "session_id", "request_id",
 		"duration_ms", "usage", "tool_calls", "status",
 	}, []string{"adapter", "turns"}) {
 		return contracts.Errorf("Runner 遥测证据字段不完整或包含未知字段")
 	}
 	source := strings.TrimSpace(contracts.String(telemetry, "source"))
-	if source != response.Cost.Source ||
-		(source != TrustedRunnerTelemetrySource && source != CursorTelemetrySource) ||
+	if source != response.Cost.Source || source != TrustedRunnerTelemetrySource ||
 		contracts.String(telemetry, "status") != "success" {
 		return contracts.Errorf("Runner 遥测证据来源或状态无效")
 	}
@@ -101,16 +84,16 @@ func validateRunnerTelemetryBody(body []byte, response AdapterResponse) error {
 			return contracts.Errorf("Runner 遥测证据 adapter 字段无效")
 		}
 	}
-	if duration, ok := cursorTelemetryInt64(telemetry["duration_ms"]); !ok || duration < 0 {
+	if duration, ok := runnerTelemetryInt64(telemetry["duration_ms"]); !ok || duration < 0 {
 		return contracts.Errorf("Runner 遥测证据耗时无效")
 	}
 	if rawTurns, exists := telemetry["turns"]; exists {
-		if turns, ok := cursorTelemetryInt64(rawTurns); !ok || turns < 0 {
+		if turns, ok := runnerTelemetryInt64(rawTurns); !ok || turns < 0 {
 			return contracts.Errorf("Runner 遥测证据轮次无效")
 		}
 	}
 	model, ok := contracts.Object(telemetry["model"])
-	if !ok || !cursorTelemetryExactKeys(
+	if !ok || !runnerTelemetryExactKeys(
 		model,
 		[]string{"provider", "name", "version", "parameters"},
 		nil,
@@ -119,7 +102,7 @@ func validateRunnerTelemetryBody(body []byte, response AdapterResponse) error {
 	}
 	if contracts.String(model, "provider") != response.Model.Provider ||
 		contracts.String(model, "name") != response.Model.Name ||
-		!cursorTelemetryModelVersionMatches(
+		!runnerTelemetryModelVersionMatches(
 			contracts.String(model, "version"), response.Model.Version,
 		) {
 		return contracts.Errorf("Runner 遥测证据模型身份与标准化响应不一致")
@@ -130,7 +113,7 @@ func validateRunnerTelemetryBody(body []byte, response AdapterResponse) error {
 	}
 	expectedParameters := map[string]any{}
 	for key, value := range response.Model.Parameters {
-		if normalizeCursorName(key) != normalizeCursorName("telemetry_source") {
+		if key != "telemetry_source" {
 			expectedParameters[key] = value
 		}
 	}
@@ -138,7 +121,7 @@ func validateRunnerTelemetryBody(body []byte, response AdapterResponse) error {
 		return contracts.Errorf("Runner 遥测证据模型参数与标准化响应不一致")
 	}
 	cost, ok := contracts.Object(telemetry["cost"])
-	if !ok || !cursorTelemetryExactKeys(
+	if !ok || !runnerTelemetryExactKeys(
 		cost,
 		[]string{"amount", "currency", "known"},
 		nil,
@@ -154,7 +137,7 @@ func validateRunnerTelemetryBody(body []byte, response AdapterResponse) error {
 		return contracts.Errorf("Runner 遥测证据成本与标准化响应不一致")
 	}
 	usageObject, ok := contracts.Object(telemetry["usage"])
-	if !ok || !cursorTelemetryExactKeys(usageObject, []string{
+	if !ok || !runnerTelemetryExactKeys(usageObject, []string{
 		"input_tokens", "output_tokens", "cache_read_tokens",
 		"cache_write_tokens", "reasoning_tokens", "total_tokens",
 	}, nil) {
@@ -168,7 +151,7 @@ func validateRunnerTelemetryBody(body []byte, response AdapterResponse) error {
 	if problem != "" {
 		return contracts.Errorf("%s", problem)
 	}
-	if usage != (CursorUsage{
+	if usage != (RunnerUsage{
 		InputTokens: expectedUsage.InputTokens, OutputTokens: expectedUsage.OutputTokens,
 		CacheReadTokens:  expectedUsage.CacheReadTokens,
 		CacheWriteTokens: expectedUsage.CacheWriteTokens,
@@ -198,22 +181,4 @@ func validateRunnerTelemetryBody(body []byte, response AdapterResponse) error {
 		return contracts.Errorf("Runner 遥测证据工具调用与标准化响应不一致")
 	}
 	return nil
-}
-
-func runnerTelemetryJSONEqual(left, right any) bool {
-	leftBody, leftErr := json.Marshal(left)
-	rightBody, rightErr := json.Marshal(right)
-	if leftErr != nil || rightErr != nil {
-		return false
-	}
-	var normalizedLeft, normalizedRight any
-	leftDecoder := json.NewDecoder(strings.NewReader(string(leftBody)))
-	leftDecoder.UseNumber()
-	rightDecoder := json.NewDecoder(strings.NewReader(string(rightBody)))
-	rightDecoder.UseNumber()
-	if leftDecoder.Decode(&normalizedLeft) != nil ||
-		rightDecoder.Decode(&normalizedRight) != nil {
-		return false
-	}
-	return reflect.DeepEqual(normalizedLeft, normalizedRight)
 }

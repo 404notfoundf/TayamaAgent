@@ -2,7 +2,6 @@ package evaluation
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -20,6 +19,7 @@ import (
 )
 
 const maxIsolatedAdapterStageBytes int64 = 512 << 20
+const maxRunnerAuthFileBytes int64 = 4 << 20
 
 type isolatedAdapterStage struct {
 	lease       *agentruntime.CacheDirectoryLease
@@ -29,7 +29,29 @@ type isolatedAdapterStage struct {
 	promptPath  string
 	outputPath  string
 	skillPath   string
-	cursorHome  string
+	skillHome   string
+	authFile    string
+}
+
+func copyRunnerAuthFile(source, destination string) error {
+	if err := agentruntime.RejectSymlinkPath(source); err != nil {
+		return err
+	}
+	info, err := os.Lstat(source)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() <= 0 || info.Size() > maxRunnerAuthFileBytes {
+		return contracts.Errorf("凭据必须是 1 至 4 MiB 的普通文件")
+	}
+	body, err := os.ReadFile(source)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(destination, body, 0o600); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (stage *isolatedAdapterStage) close() {
@@ -53,9 +75,9 @@ func prepareIsolatedAdapterStage(request AdapterRequest) (*isolatedAdapterStage,
 	}()
 	stage.repoDir = filepath.Join(stage.root, "repo")
 	stage.evidenceDir = filepath.Join(stage.root, "run", "evidence")
-	stage.cursorHome = filepath.Join(stage.root, "cursor-home")
+	stage.skillHome = filepath.Join(stage.root, "skills")
 	for _, directory := range []string{
-		stage.repoDir, stage.evidenceDir, stage.cursorHome,
+		stage.repoDir, stage.evidenceDir, stage.skillHome,
 		filepath.Join(stage.root, "home"),
 		filepath.Join(stage.root, "config"),
 		filepath.Join(stage.root, "cache"),
@@ -69,6 +91,12 @@ func prepareIsolatedAdapterStage(request AdapterRequest) (*isolatedAdapterStage,
 		".git": true, ".cursor": true, ".agents": true, ".codex": true, ".claude": true,
 	}); err != nil {
 		return nil, contracts.Errorf("无法复制待审查仓库：%v", err)
+	}
+	if source := strings.TrimSpace(os.Getenv("TAYAMA_RUNNER_AUTH_FILE")); source != "" {
+		stage.authFile = filepath.Join(stage.root, "runner-auth.json")
+		if err := copyRunnerAuthFile(source, stage.authFile); err != nil {
+			return nil, contracts.Errorf("无法暂存隔离 Runner 凭据：%v", err)
+		}
 	}
 	if err := copyAdapterTree(request.EvidenceDir, stage.evidenceDir, map[string]bool{
 		"adapter": true,
@@ -96,7 +124,7 @@ func prepareIsolatedAdapterStage(request AdapterRequest) (*isolatedAdapterStage,
 		}
 	}
 	if err := stageTrustedAdapterSkills(
-		stage.cursorHome, request.TrustedSkills, request.TrustedSkillSources,
+		stage.skillHome, request.TrustedSkills, request.TrustedSkillSources,
 	); err != nil {
 		return nil, err
 	}
@@ -150,7 +178,7 @@ func runIsolatedAdapterProcess(
 		Program: program, Args: args, Dir: stage.root, Cwd: stage.repoDir,
 		Env: environment, TimeoutSeconds: request.TimeoutSeconds,
 		Network: true, ReadRoots: readRoots,
-		CaptureStdoutLimitBytes: MaxCursorStreamBytes,
+		CaptureStdoutLimitBytes: MaxRunnerStreamBytes,
 	})
 	duration := time.Since(started).Milliseconds()
 	logErr := writeAdapterLog(
@@ -179,7 +207,7 @@ func runIsolatedAdapterProcess(
 		}
 	}
 	if request.RequireTrustedTelemetry {
-		if result.StdoutTruncated || len(result.Stdout) > MaxCursorStreamBytes {
+		if result.StdoutTruncated || len(result.Stdout) > MaxRunnerStreamBytes {
 			reason := "隔离 Runner 的可信标准输出超过大小上限"
 			return adapterProcessExecution{
 				Outcome: AdapterOutcomePartial,
@@ -254,12 +282,12 @@ func readIsolatedAdapterOutput(root, relative string) ([]byte, bool, error) {
 	}
 	defer directory.Close()
 	data, truncated, err := contracts.ReadRegularFileAtRoot(
-		directory, relative, int64(MaxCursorStreamBytes)+1,
+		directory, relative, int64(MaxRunnerStreamBytes)+1,
 	)
 	if err != nil {
 		return nil, false, err
 	}
-	if truncated || len(data) > MaxCursorStreamBytes {
+	if truncated || len(data) > MaxRunnerStreamBytes {
 		return nil, true, nil
 	}
 	return data, false, nil
@@ -392,15 +420,15 @@ func adapterRunnerBinaryForRequestWithLookup(
 		return direct
 	}
 	family := adapterRequestRunnerFamily(request)
-	explicitNames := []string{"CODEX_AGENT_BIN", "CURSOR_AGENT_BIN"}
-	discoveryNames := []string{"codex", "agent"}
+	explicitNames := []string{"CODEX_AGENT_BIN", "CLAUDE_AGENT_BIN"}
+	discoveryNames := []string{"codex", "claude"}
 	switch family {
-	case "cursor":
-		explicitNames = []string{"CURSOR_AGENT_BIN", "CODEX_AGENT_BIN"}
-		discoveryNames = []string{"agent", "codex"}
 	case "codex":
 		explicitNames = []string{"CODEX_AGENT_BIN"}
 		discoveryNames = []string{"codex", "agent"}
+	case "claude":
+		explicitNames = []string{"CLAUDE_AGENT_BIN"}
+		discoveryNames = []string{"claude"}
 	}
 	for _, name := range explicitNames {
 		if explicit := strings.TrimSpace(os.Getenv(name)); explicit != "" {
@@ -504,14 +532,16 @@ func adapterIsolationEnvironmentWithRunner(
 	if request.RequireTrustedTelemetry {
 		output = ""
 	}
-	includeCursor := adapterRequestUsesCursorRunner(request)
 	includeCodex := adapterRequestUsesCodexRunner(request) ||
 		strings.Contains(strings.ToLower(filepath.Base(runnerBinary)), "codex") ||
 		adapterRunnerMatchesBinary(
 			runnerBinary, strings.TrimSpace(os.Getenv("CODEX_AGENT_BIN")),
 		)
+	includeClaude := adapterRequestUsesClaudeRunner(request) ||
+		strings.Contains(strings.ToLower(filepath.Base(runnerBinary)), "claude") ||
+		adapterRunnerMatchesBinary(runnerBinary, strings.TrimSpace(os.Getenv("CLAUDE_AGENT_BIN")))
 	environment := adapterEnvironment(
-		includeCursor, includeCodex,
+		includeCodex, includeClaude,
 		map[string]string{
 			"AGENT": request.Agent, "CASE": request.CaseName, "REPO": stage.repoDir,
 			"EVIDENCE": stage.evidenceDir, "PROMPT": stage.promptPath,
@@ -530,20 +560,22 @@ func adapterIsolationEnvironmentWithRunner(
 		"XDG_CACHE_HOME":          filepath.Join(stage.root, "cache"),
 		"XDG_DATA_HOME":           filepath.Join(stage.root, "home"),
 		"TAYAMA_RUNNER_BIN":       runnerBinary,
-		contracts.SkillHomeEnv:    stage.cursorHome,
-		"TAYAMA_ADAPTER_SKILLS":   stage.cursorHome,
+		contracts.SkillHomeEnv:    stage.skillHome,
+		"TAYAMA_ADAPTER_SKILLS":   stage.skillHome,
 		"TAYAMA_ADAPTER_PROTOCOL": TrustedRunnerProtocol,
 		"TAYAMA_ADAPTER_REPO":     stage.repoDir,
 		"TAYAMA_ADAPTER_EVIDENCE": stage.evidenceDir,
 		"TAYAMA_ADAPTER_PROMPT":   stage.promptPath,
 		"TAYAMA_ADAPTER_SKILL":    stage.skillPath,
 	}
-	if includeCursor {
-		values["CURSOR_HOME"] = stage.cursorHome
-		values["CURSOR_AGENT_BIN"] = runnerBinary
-	}
 	if includeCodex {
 		values["CODEX_AGENT_BIN"] = runnerBinary
+	}
+	if includeClaude {
+		values["CLAUDE_AGENT_BIN"] = runnerBinary
+	}
+	if stage.authFile != "" {
+		values["TAYAMA_RUNNER_AUTH_FILE"] = stage.authFile
 	}
 	if name, model := adapterRequestedModelSetting(request); model != "" {
 		values[name] = model
@@ -573,7 +605,7 @@ func setAdapterEnvironment(environment []string, name, value string) []string {
 }
 
 func stageTrustedAdapterSkills(
-	cursorHome string,
+	skillHome string,
 	names []string,
 	sources map[string]string,
 ) error {
@@ -588,7 +620,7 @@ func stageTrustedAdapterSkills(
 	sort.Strings(explicitNames)
 	for _, name := range explicitNames {
 		sourcePath := sources[name]
-		if err := stageTrustedAdapterSkillSource(cursorHome, name, sourcePath); err != nil {
+		if err := stageTrustedAdapterSkillSource(skillHome, name, sourcePath); err != nil {
 			return err
 		}
 		staged[name] = true
@@ -606,7 +638,7 @@ func stageTrustedAdapterSkills(
 		if err != nil {
 			return err
 		}
-		if err := stageTrustedAdapterSkillSource(cursorHome, name, sourcePath); err != nil {
+		if err := stageTrustedAdapterSkillSource(skillHome, name, sourcePath); err != nil {
 			return err
 		}
 		staged[name] = true
@@ -673,11 +705,7 @@ func trustedAdapterSkillCandidates(name string) []trustedAdapterSkillCandidate {
 	if skillHome := strings.TrimSpace(os.Getenv("TAYAMA_SKILL_HOME")); skillHome != "" {
 		add(skillHome)
 	}
-	if cursorHome := strings.TrimSpace(os.Getenv("CURSOR_HOME")); cursorHome != "" {
-		add(cursorHome)
-	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		add(filepath.Join(home, ".cursor"))
 		add(filepath.Join(home, ".codex"))
 		add(filepath.Join(home, ".agents"))
 		add(filepath.Join(home, ".agents", "skills", "harness-core"))
@@ -685,7 +713,7 @@ func trustedAdapterSkillCandidates(name string) []trustedAdapterSkillCandidate {
 	return candidates
 }
 
-func stageTrustedAdapterSkillSource(cursorHome, name, sourcePath string) error {
+func stageTrustedAdapterSkillSource(skillHome, name, sourcePath string) error {
 	if err := validateTrustedAdapterSkillName(name); err != nil {
 		return err
 	}
@@ -708,7 +736,7 @@ func stageTrustedAdapterSkillSource(cursorHome, name, sourcePath string) error {
 	if err := validateTrustedAdapterSkillSource(absolute, trustedRoot); err != nil {
 		return contracts.Errorf("受信 Skill %s 的 SourcePath 路径无效：%v", name, err)
 	}
-	target := filepath.Join(cursorHome, "skills", name)
+	target := filepath.Join(skillHome, "skills", name)
 	if _, err := os.Lstat(target); err == nil {
 		return contracts.Errorf("受信 Skill %s 的暂存目标已存在：%s", name, target)
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -893,23 +921,4 @@ func copyAdapterFile(source, target string, mode *os.FileMode) error {
 		return copyErr
 	}
 	return closeErr
-}
-
-func marshalCursorTelemetry(result CursorAdapterResult) ([]byte, error) {
-	value := map[string]any{
-		"source": "cursor-cli-stream-json",
-		"model": map[string]any{
-			"provider": result.Model.Provider, "name": result.Model.Name,
-			"version": result.Model.Version, "parameters": result.Model.Parameters,
-		},
-		"session_id": result.SessionID, "request_id": result.RequestID,
-		"duration_ms": result.DurationMS, "usage": result.Usage,
-		"tool_calls": result.ToolCalls, "status": result.Status,
-		"cost_known": false,
-	}
-	body, err := json.MarshalIndent(value, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	return append(body, '\n'), nil
 }

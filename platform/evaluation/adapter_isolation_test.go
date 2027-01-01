@@ -12,7 +12,7 @@ import (
 func TestAdapterRunnerBinaryDiscoversCodexAndMountsReadOnlyRoot(t *testing.T) {
 	t.Setenv("TAYAMA_RUNNER_BIN", "")
 	t.Setenv("CODEX_AGENT_BIN", "")
-	t.Setenv("CURSOR_AGENT_BIN", "")
+	t.Setenv("CODEX_AGENT_BIN", "")
 	t.Setenv("CODEX_HOME", "host-private-codex-home")
 	root := t.TempDir()
 	codex := filepath.Join(root, "bin", "codex")
@@ -80,7 +80,7 @@ func TestAdapterRunnerBinaryDiscoversCodexAndMountsReadOnlyRoot(t *testing.T) {
 		evidenceDir: filepath.Join(stageRoot, "run", "evidence"),
 		promptPath:  filepath.Join(stageRoot, "prompt.md"),
 		outputPath:  filepath.Join(stageRoot, "response.json"),
-		cursorHome:  filepath.Join(stageRoot, "skill-home"),
+		skillHome:   filepath.Join(stageRoot, "skill-home"),
 	}
 	environment := adapterIsolationEnvironmentWithRunner(
 		AdapterRequest{}, stage, resolved,
@@ -100,9 +100,9 @@ func TestAdapterRunnerBinaryDiscoversCodexAndMountsReadOnlyRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("CODEX_AGENT_BIN", filepath.Join(root, "host-codex-agent"))
-	t.Setenv("CURSOR_AGENT_BIN", filepath.Join(root, "host-cursor-agent"))
-	t.Setenv("CURSOR_HOME", filepath.Join(root, "host-cursor-home"))
-	t.Setenv("CURSOR_API_KEY", "host-cursor-key")
+	t.Setenv("CODEX_AGENT_BIN", filepath.Join(root, "host-runner-agent"))
+	t.Setenv("TAYAMA_SKILL_HOME", filepath.Join(root, "host-runner-home"))
+	t.Setenv("TAYAMA_RUNNER_API_KEY", "host-runner-key")
 	customRequest := AdapterRequest{Runner: custom}
 	resolvedCustom := adapterRunnerBinaryForRequestWithLookup(
 		customRequest, func(string) (string, error) {
@@ -123,12 +123,34 @@ func TestAdapterRunnerBinaryDiscoversCodexAndMountsReadOnlyRoot(t *testing.T) {
 		t.Fatalf("自定义 Runner 环境未指向直接可执行文件：%v", customEnvironment)
 	}
 	for _, name := range []string{
-		"CODEX_AGENT_BIN", "CURSOR_AGENT_BIN", "CURSOR_HOME", "CURSOR_API_KEY",
+		"CODEX_AGENT_BIN",
 	} {
 		for _, item := range customEnvironment {
 			if strings.HasPrefix(strings.ToUpper(item), strings.ToUpper(name)+"=") {
 				t.Fatalf("自定义 Runner 不应收到专属变量 %s：%v", name, customEnvironment)
 			}
+		}
+	}
+}
+
+func TestCopyRunnerAuthFileRequiresRegularBoundedFile(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "auth.json")
+	destination := filepath.Join(root, "staged-auth.json")
+	if err := os.WriteFile(source, []byte(`{"token":"secret"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyRunnerAuthFile(source, destination); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(destination)
+	if err != nil || !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
+		t.Fatalf("staged credential permissions are invalid: %v %v", info, err)
+	}
+	link := filepath.Join(root, "auth-link.json")
+	if err := os.Symlink(source, link); err == nil {
+		if err := copyRunnerAuthFile(link, filepath.Join(root, "linked-auth.json")); err == nil {
+			t.Fatal("symlinked Runner credential must be rejected")
 		}
 	}
 }
@@ -139,7 +161,7 @@ func TestIsolatedAdapterStagesOnlyTrustedSkills(t *testing.T) {
 	evidence := filepath.Join(root, "run", "evidence")
 	agentSkill := filepath.Join(root, "trusted-agent-skill")
 	harnessSource := filepath.Join(root, "trusted-agents-root", "diagnosing-bugs")
-	decoyHome := filepath.Join(root, "decoy-cursor-home")
+	decoyHome := filepath.Join(root, "decoy-runner-home")
 	for _, directory := range []string{
 		filepath.Join(repo, ".cursor", "skills", "gate-agent"),
 		filepath.Join(repo, ".agents", "skills", "diagnosing-bugs"),
@@ -179,7 +201,7 @@ func TestIsolatedAdapterStagesOnlyTrustedSkills(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("CURSOR_HOME", decoyHome)
+	t.Setenv("TAYAMA_SKILL_HOME", decoyHome)
 	t.Setenv("TAYAMA_RUNNER_API_KEY", "controlled-runner-key")
 	t.Setenv("OPENAI_API_KEY", "must-not-leak")
 	t.Setenv("CODEX_HOME", "must-not-leak")
@@ -220,35 +242,30 @@ func TestIsolatedAdapterStagesOnlyTrustedSkills(t *testing.T) {
 		}
 	}
 	harnessNotes, err := os.ReadFile(
-		filepath.Join(stage.cursorHome, "skills", "diagnosing-bugs", "notes.md"),
+		filepath.Join(stage.skillHome, "skills", "diagnosing-bugs", "notes.md"),
 	)
 	if err != nil || string(harnessNotes) != "trusted harness notes" {
 		t.Fatalf("受信 Harness Skill 支持文件未完整暂存：%q, %v", harnessNotes, err)
 	}
 	harnessSkill, err := os.ReadFile(
-		filepath.Join(stage.cursorHome, "skills", "diagnosing-bugs", "SKILL.md"),
+		filepath.Join(stage.skillHome, "skills", "diagnosing-bugs", "SKILL.md"),
 	)
 	if err != nil || string(harnessSkill) != "trusted harness" {
-		t.Fatalf("显式 SourcePath 没有优先于 CURSOR_HOME 中的诱饵目录：%q, %v", harnessSkill, err)
+		t.Fatalf("显式 SourcePath 没有优先于 TAYAMA_SKILL_HOME 中的诱饵目录：%q, %v", harnessSkill, err)
 	}
 	for relative, expected := range map[string]string{
 		"AGENTS.md":           "trusted nested instructions",
 		"nested/reference.md": "trusted nested reference",
 	} {
 		body, err := os.ReadFile(filepath.Join(
-			stage.cursorHome, "skills", "diagnosing-bugs", relative,
+			stage.skillHome, "skills", "diagnosing-bugs", relative,
 		))
 		if err != nil || string(body) != expected {
 			t.Fatalf("受信 Skill 目录复制不完整 %s：%q, %v", relative, body, err)
 		}
 	}
 	environment := adapterIsolationEnvironment(request, stage)
-	for _, item := range environment {
-		if strings.HasPrefix(strings.ToUpper(item), "CURSOR_HOME=") {
-			t.Fatalf("通用 Runner 隔离环境不应注入 CURSOR_HOME：%v", environment)
-		}
-	}
-	if !containsEnvironment(environment, "TAYAMA_SKILL_HOME", stage.cursorHome) ||
+	if !containsEnvironment(environment, "TAYAMA_SKILL_HOME", stage.skillHome) ||
 		!containsEnvironment(environment, "TAYAMA_RUNNER_API_KEY", "controlled-runner-key") {
 		t.Fatalf("隔离环境缺少中性 Skill Home 或受控 Runner 凭据：%v", environment)
 	}
@@ -261,43 +278,14 @@ func TestIsolatedAdapterStagesOnlyTrustedSkills(t *testing.T) {
 	}
 }
 
-func TestIsolatedLegacyCursorRunnerKeepsCursorCompatibilityEnvironment(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("CURSOR_API_KEY", "legacy-cursor-key")
-	stage := &isolatedAdapterStage{
-		root: root, repoDir: filepath.Join(root, "repo"),
-		evidenceDir: filepath.Join(root, "run", "evidence"),
-		promptPath:  filepath.Join(root, "prompt.md"),
-		outputPath:  filepath.Join(root, "response.json"),
-		cursorHome:  filepath.Join(root, "skill-home"),
-	}
-	for _, request := range []AdapterRequest{
-		{Agent: "gate", Runner: "runner-cursor.sh"},
-		{
-			Agent: "gate", Runner: "bash",
-			Args: []string{filepath.Join(root, "runner-cursor.sh")},
-		},
-	} {
-		environment := adapterIsolationEnvironmentWithRunner(
-			request, stage, filepath.Join(root, "bin", "agent"),
-		)
-		if !containsEnvironment(environment, "CURSOR_HOME", stage.cursorHome) ||
-			!containsEnvironment(environment, "CURSOR_API_KEY", "legacy-cursor-key") ||
-			!containsEnvironment(environment, "TAYAMA_SKILL_HOME", stage.cursorHome) {
-			t.Fatalf("旧 Cursor Runner 兼容环境缺失：%v", environment)
-		}
-	}
-}
-
 func TestTrustedSkillNamesResolveAcrossApprovedRoots(t *testing.T) {
 	const skillName = "diagnosing-bugs"
 	tests := []struct {
-		name       string
-		usesCursor bool
-		relative   string
+		name          string
+		usesSkillHome bool
+		relative      string
 	}{
-		{name: "cursor home", usesCursor: true},
-		{name: "legacy cursor", relative: ".cursor/skills"},
+		{name: "explicit Skill Home", usesSkillHome: true},
 		{name: "codex home", relative: ".codex/skills"},
 		{name: "agents skills", relative: ".agents/skills"},
 		{
@@ -312,12 +300,12 @@ func TestTrustedSkillNamesResolveAcrossApprovedRoots(t *testing.T) {
 			t.Setenv("HOME", home)
 			t.Setenv("USERPROFILE", home)
 			var sourceDirectory string
-			if testCase.usesCursor {
-				cursorHome := filepath.Join(root, "cursor-home")
-				t.Setenv("CURSOR_HOME", cursorHome)
-				sourceDirectory = filepath.Join(cursorHome, "skills", skillName)
+			if testCase.usesSkillHome {
+				skillHome := filepath.Join(root, "skill-home")
+				t.Setenv("TAYAMA_SKILL_HOME", skillHome)
+				sourceDirectory = filepath.Join(skillHome, "skills", skillName)
 			} else {
-				t.Setenv("CURSOR_HOME", "")
+				t.Setenv("TAYAMA_SKILL_HOME", "")
 				sourceDirectory = filepath.Join(home, filepath.FromSlash(testCase.relative), skillName)
 			}
 			if err := os.MkdirAll(filepath.Join(sourceDirectory, "assets"), 0o755); err != nil {
@@ -497,15 +485,15 @@ func TestTrustedSkillSourcesRejectSymlinks(t *testing.T) {
 	})
 
 	t.Run("legacy name root", func(t *testing.T) {
-		cursorHome := filepath.Join(root, "legacy-linked-root")
-		directory := filepath.Join(cursorHome, "skills", "diagnosing-bugs")
+		skillHome := filepath.Join(root, "legacy-linked-root")
+		directory := filepath.Join(skillHome, "skills", "diagnosing-bugs")
 		if err := os.MkdirAll(directory, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Symlink(outside, filepath.Join(directory, "SKILL.md")); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("CURSOR_HOME", cursorHome)
+		t.Setenv("TAYAMA_SKILL_HOME", skillHome)
 		if err := stageTrustedAdapterSkills(
 			filepath.Join(root, "target-legacy"),
 			[]string{"diagnosing-bugs"},
@@ -516,7 +504,7 @@ func TestTrustedSkillSourcesRejectSymlinks(t *testing.T) {
 	})
 
 	t.Run("legacy name ancestor", func(t *testing.T) {
-		realHome := filepath.Join(root, "real-cursor-home")
+		realHome := filepath.Join(root, "real-runner-home")
 		directory := filepath.Join(realHome, "skills", "diagnosing-bugs")
 		if err := os.MkdirAll(directory, 0o755); err != nil {
 			t.Fatal(err)
@@ -524,17 +512,17 @@ func TestTrustedSkillSourcesRejectSymlinks(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(directory, "SKILL.md"), []byte("trusted"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		linkedHome := filepath.Join(root, "linked-cursor-home")
+		linkedHome := filepath.Join(root, "linked-runner-home")
 		if err := os.Symlink(realHome, linkedHome); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("CURSOR_HOME", linkedHome)
+		t.Setenv("TAYAMA_SKILL_HOME", linkedHome)
 		if err := stageTrustedAdapterSkills(
 			filepath.Join(root, "target-linked-home"),
 			[]string{"diagnosing-bugs"},
 			nil,
 		); err == nil {
-			t.Fatal("CURSOR_HOME 祖先为符号链接时不应接受受信 Skill")
+			t.Fatal("TAYAMA_SKILL_HOME 祖先为符号链接时不应接受受信 Skill")
 		}
 	})
 }
@@ -548,7 +536,7 @@ func TestResolveSkillDoesNotTrustWorkingRepository(t *testing.T) {
 	if err := os.WriteFile(skill, []byte("untrusted"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("CURSOR_HOME", filepath.Join(root, "empty-cursor-home"))
+	t.Setenv("TAYAMA_SKILL_HOME", filepath.Join(root, "empty-runner-home"))
 	t.Setenv("HOME", filepath.Join(root, "home"))
 	t.Setenv("USERPROFILE", filepath.Join(root, "home"))
 	previous, err := os.Getwd()

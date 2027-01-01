@@ -13,11 +13,11 @@ import (
 func releaseReport(t *testing.T, agent, skillHash string) evaluation.BacktestReport {
 	t.Helper()
 	model := &evaluation.AdapterModel{
-		Provider: "cursor", Name: "release-model", Version: "1",
+		Provider: "test", Name: "release-model", Version: "1",
 		Parameters: map[string]any{"mode": "plan"},
 	}
 	grader := &evaluation.AdapterModel{
-		Provider: "cursor", Name: "release-grader", Version: "1",
+		Provider: "test", Name: "release-grader", Version: "1",
 		Parameters: map[string]any{"mode": "plan"},
 	}
 	report := evaluation.BacktestReport{
@@ -208,7 +208,7 @@ func TestPublishReleaseRejectsChangedModels(t *testing.T) {
 	}
 	candidate := releaseReport(t, "diagnose", digest)
 	candidate.Cases[0].Model = &evaluation.AdapterModel{
-		Provider: "cursor", Name: "changed-model", Version: "2",
+		Provider: "test", Name: "changed-model", Version: "2",
 		Parameters: map[string]any{"mode": "plan"},
 	}
 	candidatePath, err := evaluation.SaveBacktestReport(history, &candidate)

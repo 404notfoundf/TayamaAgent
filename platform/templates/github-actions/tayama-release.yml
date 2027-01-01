@@ -282,7 +282,6 @@ jobs:
           QUALITY_EVIDENCE_PATH: ${{ runner.temp }}/tayama-release-draft/quality-evidence.json
           QUALITY_RESPONSE_PATH: ${{ runner.temp }}/tayama-release-draft/quality-response.json
           RUNNER_TELEMETRY_PATH: ${{ runner.temp }}/tayama-release-draft/runner-telemetry.json
-          CURSOR_TELEMETRY_PATH: ${{ runner.temp }}/tayama-release-draft/cursor-telemetry.json
           TRUSTED_SKILL_PATH: ${{ runner.temp }}/tayama-agent-home/skills/harness-quality/SKILL.md
           COMMIT_SHA: ${{ inputs.commit_sha }}
           ADMISSION_RUN_ID: ${{ inputs.admission_run_id }}
@@ -545,12 +544,7 @@ jobs:
                 "final_result_sha256",
                 "evidence_refs",
               ];
-              const legacyTelemetry = hasExactKeys(
-                qualityEvidence,
-                qualityEvidenceKeys("cursor_telemetry_sha256"),
-              );
-              if (!legacyTelemetry &&
-                  !hasExactKeys(qualityEvidence, qualityEvidenceKeys("runner_telemetry_sha256"))) {
+              if (!hasExactKeys(qualityEvidence, qualityEvidenceKeys("runner_telemetry_sha256"))) {
                 throw new Error("platform quality evidence fields are incomplete or contain unexpected keys");
               }
               if (qualityEvidence.schema_version !== 1 ||
@@ -614,10 +608,7 @@ jobs:
               validateEvidenceRefs(process.env.REVIEW_RUN_ROOT, qualityEvidence.evidence_refs);
 
               const model = qualityEvidence.model;
-              const trustedSources = new Set([
-                "tayama-runner/v1",
-                "cursor-cli-stream-json",
-              ]);
+              const trustedSources = new Set(["tayama-runner/v1"]);
               const telemetrySource = model.parameters.telemetry_source;
               if (typeof model.provider !== "string" || model.provider.trim() === "" ||
                   typeof model.name !== "string" || model.name.trim() === "" ||
@@ -647,21 +638,15 @@ jobs:
                 "normalized quality response",
                 8 * 1024 * 1024,
               );
-              const telemetryPath = legacyTelemetry
-                ? process.env.CURSOR_TELEMETRY_PATH
-                : process.env.RUNNER_TELEMETRY_PATH;
-              const telemetryLabel = legacyTelemetry
-                ? "legacy Cursor quality telemetry"
-                : "Runner quality telemetry";
+              const telemetryPath = process.env.RUNNER_TELEMETRY_PATH;
+              const telemetryLabel = "Runner quality telemetry";
               const telemetrySHA256 = fileSHA256(
                 telemetryPath,
                 telemetryLabel,
                 4 * 1024 * 1024,
               );
               if (qualityEvidence.response_sha256 !== responseSHA256 ||
-                  qualityEvidence[
-                    legacyTelemetry ? "cursor_telemetry_sha256" : "runner_telemetry_sha256"
-                  ] !== telemetrySHA256 ||
+                  qualityEvidence.runner_telemetry_sha256 !== telemetrySHA256 ||
                   qualityEvidence.final_result_sha256 !== finalResultSHA256) {
                 throw new Error("platform quality evidence digests do not match the downloaded artifacts");
               }
@@ -671,13 +656,7 @@ jobs:
                 telemetryLabel,
                 4 * 1024 * 1024,
               );
-              const telemetryCost = legacyTelemetry
-                ? {
-                    amount: telemetry.cost_known === false ? 0 : Number.NaN,
-                    currency: "USD",
-                    known: false,
-                  }
-                : telemetry.cost;
+              const telemetryCost = telemetry.cost;
               if (telemetry.source !== telemetrySource ||
                   telemetry.status !== "success" ||
                   typeof telemetry.session_id !== "string" || telemetry.session_id.trim() === "" ||

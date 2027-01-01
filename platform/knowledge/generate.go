@@ -304,7 +304,6 @@ func discoverRunnerIn(
 	if goos == "windows" {
 		names := []string{
 			"tayama-codex-runner.ps1", "runner-codex.ps1",
-			"tayama-cursor-runner.ps1", "runner-cursor.ps1",
 		}
 		for _, directory := range directories {
 			for _, name := range names {
@@ -338,7 +337,6 @@ func discoverRunnerIn(
 	}
 	names := []string{
 		"tayama-codex-runner", "runner-codex.sh",
-		"tayama-cursor-runner", "runner-cursor.sh",
 	}
 	for _, directory := range directories {
 		for _, name := range names {

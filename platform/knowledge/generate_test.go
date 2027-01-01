@@ -499,7 +499,7 @@ func TestResolveGeneratorCommandPreservesRunnerIdentityAndArgumentSummary(t *tes
 		if _, err := findPowerShell(); err != nil {
 			t.Skipf("当前环境没有 PowerShell：%v", err)
 		}
-		path := filepath.Join(t.TempDir(), "runner-cursor.ps1")
+		path := filepath.Join(t.TempDir(), "runner-codex.ps1")
 		if err := os.WriteFile(path, []byte("Write-Output ok"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -523,7 +523,7 @@ func TestResolveGeneratorCommandPreservesRunnerIdentityAndArgumentSummary(t *tes
 
 func TestDiscoverRunnerInFindsOnlyTrustedRegularFiles(t *testing.T) {
 	root := t.TempDir()
-	name := "tayama-cursor-runner"
+	name := "tayama-codex-runner"
 	if runtime.GOOS == "windows" {
 		name += ".ps1"
 	}
