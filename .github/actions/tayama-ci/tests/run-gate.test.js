@@ -171,8 +171,10 @@ test("resolves bundled runners explicitly and validates custom executable paths"
         );
         process.env.PATH = pathBin;
         assert.equal(
-            resolveRunner(repo, bin, "trusted-runner", "").runner,
-            command,
+            fs.realpathSync.native(
+                resolveRunner(repo, bin, "trusted-runner", "").runner,
+            ),
+            fs.realpathSync.native(command),
         );
     } finally {
         if (previousPath === undefined) {
