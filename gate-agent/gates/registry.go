@@ -2,7 +2,9 @@ package gate
 
 import (
 	"bytes"
+	"math"
 	"os"
+	"regexp"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -11,20 +13,51 @@ import (
 	agentruntime "tayamaagent.local/platform/runtime"
 )
 
-var runnerByGate = map[string]string{
-	"scope": "script", "lint": "script", "review": "skill", "unit-test": "script", "human-signoff": "human",
+type builtinGateSpec struct {
+	Runner string
+	Modes  map[string]bool
+	Areas  []string
+}
+
+var builtinGateSpecs = map[string]builtinGateSpec{
+	"scope": {
+		Runner: "script", Modes: map[string]bool{"admission": true}, Areas: []string{"any"},
+	},
+	"lint": {
+		Runner: "script", Modes: map[string]bool{"admission": true}, Areas: []string{"code", "tests"},
+	},
+	"review": {
+		Runner: "skill", Modes: map[string]bool{"admission": true}, Areas: []string{"any"},
+	},
+	"unit-test": {
+		Runner: "script", Modes: map[string]bool{"admission": true, "release": true},
+		Areas: []string{"code", "tests"},
+	},
+	"human-signoff": {
+		Runner: "human", Modes: map[string]bool{"release": true}, Areas: []string{"any"},
+	},
 }
 
 var allowedModes = map[string]bool{"admission": true, "release": true}
+var allowedGateAreas = map[string]bool{"any": true, "code": true, "tests": true, "docs": true}
+var customGateIDPattern = regexp.MustCompile(`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`)
 
-const maxRegistryBytes int64 = 1 << 20
-const registryPath = "gates/registry.yml"
+const (
+	maxRegistryBytes      int64 = 1 << 20
+	maxCustomCommandBytes       = 8 << 10
+	maxGateIDLength             = 40
+	registryPath                = "gates/registry.yml"
+)
 
 type GateConfig struct {
-	ID       string
-	Modes    []string
-	Runner   string
-	Required bool
+	ID             string
+	Modes          []string
+	Runner         string
+	Required       bool
+	Custom         bool
+	Command        string
+	TimeoutSeconds float64
+	Areas          []string
 }
 
 type Registry struct {
@@ -76,14 +109,73 @@ func seconds(values map[string]any, name string, fallback float64) (float64, err
 	if !exists {
 		return fallback, nil
 	}
-	if _, isBool := value.(bool); isBool {
-		return 0, contracts.Errorf("注册表 timeouts.%s 必须是正数", name)
-	}
-	number, ok := contracts.Float(value)
-	if !ok || number <= 0 {
+	number, ok := positiveSeconds(value)
+	if !ok {
 		return 0, contracts.Errorf("注册表 timeouts.%s 必须是正数", name)
 	}
 	return number, nil
+}
+
+func positiveSeconds(value any) (float64, bool) {
+	if _, isBool := value.(bool); isBool {
+		return 0, false
+	}
+	number, ok := contracts.Float(value)
+	if !ok || number <= 0 || math.IsNaN(number) || math.IsInf(number, 0) {
+		return 0, false
+	}
+	return number, true
+}
+
+func validateGateFields(id string, item map[string]any, custom bool) error {
+	for key := range item {
+		switch key {
+		case "id", "modes", "runner", "required":
+			continue
+		case "command", "timeout_seconds", "areas":
+			if !custom {
+				return contracts.Errorf("内置 Gate %s 不支持字段 %s", id, key)
+			}
+		default:
+			return contracts.Errorf("Gate %s 不支持字段 %s", id, key)
+		}
+	}
+	return nil
+}
+
+func parseGateAreas(id string, value any) ([]string, error) {
+	items, ok := value.([]any)
+	if !ok || len(items) == 0 {
+		return nil, contracts.Errorf("Gate %s 的 areas 必须是非空列表", id)
+	}
+	result := []string{}
+	seen := map[string]bool{}
+	for _, raw := range items {
+		area, ok := raw.(string)
+		if !ok || !allowedGateAreas[area] || seen[area] {
+			return nil, contracts.Errorf("Gate %s 的 areas 只能是 any、code、tests 或 docs，且不能重复", id)
+		}
+		seen[area] = true
+		result = append(result, area)
+	}
+	if seen["any"] && len(result) != 1 {
+		return nil, contracts.Errorf("Gate %s 的 areas 中 any 不能与其他区域组合", id)
+	}
+	return result, nil
+}
+
+func parseGateCommand(id string, value any) (string, error) {
+	command, ok := value.(string)
+	if !ok || strings.TrimSpace(command) == "" {
+		return "", contracts.Errorf("Gate %s 必须声明非空字符串 command", id)
+	}
+	if strings.ContainsRune(command, '\x00') {
+		return "", contracts.Errorf("Gate %s 的 command 不能包含 NUL", id)
+	}
+	if len([]byte(command)) > maxCustomCommandBytes {
+		return "", contracts.Errorf("Gate %s 的 command 超过 %d 字节大小上限", id, maxCustomCommandBytes)
+	}
+	return command, nil
 }
 
 func LoadRegistry(repo string) (Registry, error) {
@@ -119,30 +211,49 @@ func parseRegistry(data []byte) (Registry, error) {
 		if !ok {
 			return Registry{}, contracts.Errorf("注册表 Gate 未知或重复：nil")
 		}
-		id, _ := item["id"].(string)
-		if id == "" || runnerByGate[id] == "" || seen[id] {
-			display := any(nil)
-			if item["id"] != nil {
-				display = item["id"]
-			}
-			return Registry{}, contracts.Errorf("注册表 Gate 未知或重复：%v", display)
+		id, idOK := item["id"].(string)
+		if !idOK || id == "" {
+			return Registry{}, contracts.Errorf("注册表 Gate id 必须是非空字符串")
+		}
+		if seen[id] {
+			return Registry{}, contracts.Errorf("注册表 Gate 重复：%s", id)
 		}
 		seen[id] = true
+		spec, builtin := builtinGateSpecs[id]
+		custom := !builtin
+		if custom {
+			if id == "registry" {
+				return Registry{}, contracts.Errorf("自定义 Gate 不能使用保留 id：%s", id)
+			}
+			if len(id) > maxGateIDLength || !customGateIDPattern.MatchString(id) {
+				return Registry{}, contracts.Errorf(
+					"自定义 Gate id 必须是 1-%d 位小写 kebab-case：%s", maxGateIDLength, id,
+				)
+			}
+		}
+		if err := validateGateFields(id, item, custom); err != nil {
+			return Registry{}, err
+		}
 		modesRaw, ok := item["modes"].([]any)
 		if !ok || len(modesRaw) == 0 {
 			return Registry{}, contracts.Errorf("Gate %s 的 modes 不正确", id)
 		}
 		modes := []string{}
+		seenModes := map[string]bool{}
 		for _, mode := range modesRaw {
 			text, ok := mode.(string)
-			if !ok || !allowedModes[text] {
+			if !ok || !allowedModes[text] || seenModes[text] || (builtin && !spec.Modes[text]) {
 				return Registry{}, contracts.Errorf("Gate %s 的 modes 不正确", id)
 			}
+			seenModes[text] = true
 			modes = append(modes, text)
 		}
 		runner, _ := item["runner"].(string)
-		if runner != runnerByGate[id] {
-			return Registry{}, contracts.Errorf("Gate %s 的 runner 应为 %s", id, runnerByGate[id])
+		if builtin && runner != spec.Runner {
+			return Registry{}, contracts.Errorf("Gate %s 的 runner 应为 %s", id, spec.Runner)
+		}
+		if custom && runner != "script" {
+			return Registry{}, contracts.Errorf("自定义 Gate %s 的 runner 只能是 script", id)
 		}
 		required := true
 		if value, exists := item["required"]; exists {
@@ -151,7 +262,34 @@ func parseRegistry(data []byte) (Registry, error) {
 				return Registry{}, contracts.Errorf("Gate %s 的 required 必须是布尔值", id)
 			}
 		}
-		gates = append(gates, GateConfig{ID: id, Modes: modes, Runner: runner, Required: required})
+		config := GateConfig{
+			ID: id, Modes: modes, Runner: runner, Required: required, Custom: custom,
+		}
+		if custom {
+			command, err := parseGateCommand(id, item["command"])
+			if err != nil {
+				return Registry{}, err
+			}
+			config.Command = command
+			if value, exists := item["timeout_seconds"]; exists {
+				timeout, ok := positiveSeconds(value)
+				if !ok {
+					return Registry{}, contracts.Errorf("Gate %s 的 timeout_seconds 必须是正数", id)
+				}
+				config.TimeoutSeconds = timeout
+			}
+			config.Areas = []string{"any"}
+			if value, exists := item["areas"]; exists {
+				areas, err := parseGateAreas(id, value)
+				if err != nil {
+					return Registry{}, err
+				}
+				config.Areas = areas
+			}
+		} else {
+			config.Areas = append([]string(nil), spec.Areas...)
+		}
+		gates = append(gates, config)
 	}
 	hasScope := false
 	for _, item := range gates {
@@ -170,9 +308,21 @@ func parseRegistry(data []byte) (Registry, error) {
 	}
 	commands := map[string]string{}
 	for key, value := range commandsRaw {
+		if strings.TrimSpace(key) == "" || strings.TrimSpace(key) != key ||
+			strings.ContainsRune(key, '\x00') || len([]byte(key)) > maxCustomCommandBytes {
+			return Registry{}, contracts.Errorf(
+				"注册表 commands 的键必须非空、无 NUL、无首尾空白且不超过 %d 字节大小上限",
+				maxCustomCommandBytes,
+			)
+		}
 		text, ok := value.(string)
 		if !ok {
 			return Registry{}, contracts.Errorf("注册表 commands 的值必须是字符串")
+		}
+		if strings.ContainsRune(text, '\x00') || len([]byte(text)) > maxCustomCommandBytes {
+			return Registry{}, contracts.Errorf(
+				"注册表 commands.%s 不能包含 NUL 或超过 %d 字节大小上限", key, maxCustomCommandBytes,
+			)
 		}
 		commands[key] = text
 	}
@@ -195,6 +345,13 @@ func parseRegistry(data []byte) (Registry, error) {
 	runSeconds, err := seconds(timeouts, "run_seconds", 600)
 	if err != nil {
 		return Registry{}, err
+	}
+	for _, gate := range gates {
+		if gate.Custom && gate.TimeoutSeconds > runSeconds {
+			return Registry{}, contracts.Errorf(
+				"Gate %s 的 timeout_seconds 不能超过 timeouts.run_seconds", gate.ID,
+			)
+		}
 	}
 	baselineValue := ""
 	if baseline != "default_branch" {

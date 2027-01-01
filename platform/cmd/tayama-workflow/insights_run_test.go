@@ -32,7 +32,7 @@ func TestInsightsArchiveThenReport(t *testing.T) {
 	sessionPath := filepath.Join(t.TempDir(), "session.json")
 	session := `{
 	  "schema_version": 1,
-	  "source": "cursor",
+	  "source": "chat-export",
 	  "session_id": "session-001",
 	  "messages": [
 	    {"id": "m1", "role": "user", "text": "补充规则：token=abcdefghijklmnop"},

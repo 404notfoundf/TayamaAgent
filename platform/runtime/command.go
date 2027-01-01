@@ -28,10 +28,12 @@ var (
 const maxCommandOutputBytes = 4 << 20
 
 type CommandResult struct {
-	ExitCode   *int
-	Output     string
-	TimedOut   bool
-	NotStarted string
+	ExitCode        *int
+	Output          string
+	Stdout          []byte
+	StdoutTruncated bool
+	TimedOut        bool
+	NotStarted      string
 }
 
 func decodeOutput(data []byte) string {
@@ -195,6 +197,54 @@ func (buffer *TailBuffer) String() string {
 		data = append([]byte("[输出过长，已保留末尾内容]\n"), data...)
 	}
 	return decodeOutput(data)
+}
+
+// PrefixBuffer drains all input while retaining only the first limit bytes.
+type PrefixBuffer struct {
+	mu        sync.Mutex
+	data      []byte
+	limit     int
+	truncated bool
+}
+
+// NewPrefixBuffer creates a bounded writer that preserves the prefix verbatim.
+func NewPrefixBuffer(limit int) *PrefixBuffer {
+	if limit < 0 {
+		limit = 0
+	}
+	return &PrefixBuffer{limit: limit}
+}
+
+func (buffer *PrefixBuffer) Write(data []byte) (int, error) {
+	buffer.mu.Lock()
+	defer buffer.mu.Unlock()
+	written := len(data)
+	remaining := buffer.limit - len(buffer.data)
+	if remaining > 0 {
+		take := len(data)
+		if take > remaining {
+			take = remaining
+		}
+		buffer.data = append(buffer.data, data[:take]...)
+	}
+	if written > remaining {
+		buffer.truncated = true
+	}
+	return written, nil
+}
+
+// Truncated reports whether input exceeded the configured limit.
+func (buffer *PrefixBuffer) Truncated() bool {
+	buffer.mu.Lock()
+	defer buffer.mu.Unlock()
+	return buffer.truncated
+}
+
+// Bytes returns a copy of the retained prefix.
+func (buffer *PrefixBuffer) Bytes() []byte {
+	buffer.mu.Lock()
+	defer buffer.mu.Unlock()
+	return append([]byte(nil), buffer.data...)
 }
 
 func commandResult(command string, timeout float64, waitErr error, output string, timedOut bool) CommandResult {

@@ -69,6 +69,41 @@ func TestEvaluateGraderResponseRejectsInvalidContract(t *testing.T) {
 	}
 }
 
+func TestCombineAdapterCostsPreservesTelemetrySources(t *testing.T) {
+	first := AdapterCost{
+		Amount: 0.25, Currency: "usd", Known: true, Source: "tayama-runner/v1",
+	}
+	second := AdapterCost{
+		Amount: 0.10, Currency: "USD", Known: true, Source: "tayama-runner/v1",
+	}
+	combined, err := CombineAdapterCosts(first, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if combined.Amount != 0.35 || combined.Currency != "USD" ||
+		combined.Source != "tayama-runner/v1" {
+		t.Fatalf("相同遥测来源合并后必须保留：%+v", combined)
+	}
+
+	second.Source = "runner-response"
+	combined, err = CombineAdapterCosts(first, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if combined.Source != "tayama-runner/v1+runner-response" {
+		t.Fatalf("不同遥测来源必须组合：%+v", combined)
+	}
+
+	second.Source = ""
+	combined, err = CombineAdapterCosts(first, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if combined.Source != "tayama-runner/v1" {
+		t.Fatalf("缺失来源不能覆盖已有遥测来源：%+v", combined)
+	}
+}
+
 func TestFinalizeBacktestStabilityAndBudgetExclusion(t *testing.T) {
 	report := BacktestReport{}
 	for index, score := range []float64{0, 0.5, 1} {
@@ -122,6 +157,40 @@ func TestBacktestComparisonIncludesScoreDelta(t *testing.T) {
 		current.Compare.ScoreChanges[0].DurationDeltaMS != -20 ||
 		current.Compare.ScoreChanges[0].CostChanges["USD"] != -0.5 {
 		t.Fatalf("评分前后差异不正确：%+v", current.Compare)
+	}
+}
+
+func TestBacktestComparisonOmitsUnmeteredCostDelta(t *testing.T) {
+	baseline := BacktestReport{
+		UnmeteredRuns: 1,
+		CaseSummaries: []BacktestCaseSummary{
+			{
+				Name: "case", Runs: 1, ScoredRuns: 1, Successes: 1, SuccessRate: 1,
+				MeanScore: 1, TotalCost: map[string]float64{"USD": 1},
+				UnmeteredRuns: 1,
+			},
+		},
+	}
+	current := BacktestReport{
+		UnmeteredRuns: 1,
+		CaseSummaries: []BacktestCaseSummary{
+			{
+				Name: "case", Runs: 1, ScoredRuns: 1, Successes: 1, SuccessRate: 1,
+				MeanScore: 1, UnmeteredRuns: 1,
+			},
+		},
+	}
+	path := filepath.Join(t.TempDir(), "baseline.json")
+	if err := contracts.WriteJSON(path, baseline); err != nil {
+		t.Fatal(err)
+	}
+	if err := AttachBacktestBaseline(&current, path); err != nil {
+		t.Fatal(err)
+	}
+	change := current.Compare.ScoreChanges[0]
+	if len(change.BaselineAverageCost) != 0 || len(change.CurrentAverageCost) != 0 ||
+		len(change.CostChanges) != 0 {
+		t.Fatalf("成本未计量时不得输出美元成本差异：%+v", change)
 	}
 }
 

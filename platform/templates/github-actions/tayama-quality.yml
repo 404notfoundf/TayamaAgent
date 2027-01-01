@@ -11,6 +11,10 @@ on:
         description: Exact Gate admission run ID in the final review evidence
         required: true
         type: string
+      admission_actions_run_id:
+        description: Original GitHub Actions admission run ID bound in the final review result
+        required: true
+        type: string
       evidence_run_id:
         description: GitHub Actions run that owns the final review evidence
         required: true
@@ -51,6 +55,7 @@ jobs:
         env:
           COMMIT_SHA: ${{ inputs.commit_sha }}
           ADMISSION_RUN_ID: ${{ inputs.admission_run_id }}
+          ADMISSION_ACTIONS_RUN_ID: ${{ inputs.admission_actions_run_id }}
         run: |
           [[ "$COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]] || {
             echo "::error::commit_sha must be a full lowercase commit SHA"
@@ -61,6 +66,69 @@ jobs:
             echo "::error::admission_run_id format is invalid"
             exit 1
           }
+          [[ "$ADMISSION_ACTIONS_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]] || {
+            echo "::error::admission_actions_run_id format is invalid"
+            exit 1
+          }
+
+      - name: Validate final review source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+          ADMISSION_ACTIONS_RUN_ID: ${{ inputs.admission_actions_run_id }}
+          EVIDENCE_RUN_ID: ${{ inputs.evidence_run_id }}
+          EVIDENCE_ARTIFACT: ${{ inputs.evidence_artifact }}
+        run: |
+          set -euo pipefail
+          [[ "$EVIDENCE_RUN_ID" =~ ^[0-9]+$ ]]
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$EVIDENCE_RUN_ID")"
+          attempt="$(jq -er '.run_attempt' <<<"$run")"
+          jq -e \
+            --arg repo "$GITHUB_REPOSITORY" \
+            '
+              .path == ".github/workflows/tayama-review.yml" and
+              .event == "workflow_run" and
+              .head_repository.full_name == $repo and
+              .status == "completed" and
+              .conclusion == "success"
+            ' <<<"$run" >/dev/null
+          target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${EVIDENCE_RUN_ID}"
+          statuses="$(gh api "repos/$GITHUB_REPOSITORY/commits/$COMMIT_SHA/status")"
+          jq -e \
+            --arg context "tayama/gate" \
+            --arg target "$target_url" \
+            '
+              .state == "success" and
+              (.statuses | any(
+                .context == $context and
+                .state == "success" and
+                .target_url == $target
+              ))
+            ' <<<"$statuses" >/dev/null
+          test "$EVIDENCE_ARTIFACT" = "tayama-review-$EVIDENCE_RUN_ID-$attempt"
+          artifacts="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$EVIDENCE_RUN_ID/artifacts?per_page=100")"
+          jq -e --arg name "$EVIDENCE_ARTIFACT" \
+            '.artifacts | any(.name == $name and .expired == false and .size_in_bytes > 0)' \
+            <<<"$artifacts" >/dev/null
+
+          admission_run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ADMISSION_ACTIONS_RUN_ID")"
+          admission_attempt="$(jq -er '.run_attempt' <<<"$admission_run")"
+          jq -e \
+            --arg repo "$GITHUB_REPOSITORY" \
+            '
+              .path == ".github/workflows/tayama-ci.yml" and
+              .event == "pull_request_target" and
+              .head_repository.full_name == $repo and
+              .status == "completed" and
+              .conclusion == "success"
+            ' <<<"$admission_run" >/dev/null
+          admission_artifact="tayama-admission-$ADMISSION_ACTIONS_RUN_ID-$admission_attempt"
+          admission_artifacts="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ADMISSION_ACTIONS_RUN_ID/artifacts?per_page=100")"
+          jq -e --arg name "$admission_artifact" \
+            '.artifacts | any(.name == $name and .expired == false and .size_in_bytes > 0)' \
+            <<<"$admission_artifacts" >/dev/null
+          echo "EVIDENCE_RUN_ATTEMPT=$attempt" >> "$GITHUB_ENV"
 
       - name: Download final review evidence
         uses: actions/download-artifact@v4
@@ -75,6 +143,7 @@ jobs:
         env:
           REVIEW_RESULT_PATH: ${{ runner.temp }}/tayama-review-evidence/runs/${{ inputs.admission_run_id }}/result.json
           ADMISSION_RUN_ID: ${{ inputs.admission_run_id }}
+          ADMISSION_ACTIONS_RUN_ID: ${{ inputs.admission_actions_run_id }}
         with:
           script: |
             const fs = require("fs");
@@ -87,154 +156,162 @@ jobs:
             }
             if (!result || result.run_id !== process.env.ADMISSION_RUN_ID ||
                 result.mode !== "admission" ||
-                result.status !== "PASS") {
+                result.status !== "PASS" ||
+                result.admission_actions_run_id !== process.env.ADMISSION_ACTIONS_RUN_ID) {
               core.setFailed(`final review evidence for ${process.env.ADMISSION_RUN_ID} is not PASS`);
               return;
             }
             core.info(`final review evidence passed: ${result.run_id}`);
 
-      - name: Install Cursor CLI
+      - name: Install pinned Codex CLI
+        if: ${{ vars.TAYAMA_AGENT_RUNNER == '' || vars.TAYAMA_AGENT_RUNNER == 'codex' }}
         shell: bash
+        env:
+          TAYAMA_CODEX_CLI_VERSION: ${{ vars.TAYAMA_CODEX_CLI_VERSION }}
         run: |
-          curl -fsSL https://cursor.com/install -o "$RUNNER_TEMP/cursor-install.sh"
-          bash "$RUNNER_TEMP/cursor-install.sh"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          set -euo pipefail
+          [[ "$TAYAMA_CODEX_CLI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9._-]+)?$ ]] || {
+            echo "::error::Set the repository variable TAYAMA_CODEX_CLI_VERSION to an exact Codex CLI version"
+            exit 1
+          }
+          npm install --global "@openai/codex@$TAYAMA_CODEX_CLI_VERSION"
+          test "$(codex --version | head -n 1 | tr -c 'A-Za-z0-9._:/-' '_' | sed 's/^_*//;s/_*$//')" = "codex-cli_$TAYAMA_CODEX_CLI_VERSION" || {
+            echo "::error::Installed Codex CLI version does not match TAYAMA_CODEX_CLI_VERSION"
+            exit 1
+          }
 
-      - name: Ensure Harness staging directory is absent
-        if: ${{ vars.TAYAMA_HARNESS_REPOSITORY != '' && vars.TAYAMA_HARNESS_QUALITY_SKILL_PATH != '' }}
+      - name: Install pinned Claude Code CLI
+        if: ${{ vars.TAYAMA_AGENT_RUNNER == 'claude' }}
         shell: bash
-        run: test ! -e "$GITHUB_WORKSPACE/.tayama-harness"
+        env:
+          TAYAMA_CLAUDE_CLI_VERSION: ${{ vars.TAYAMA_CLAUDE_CLI_VERSION }}
+        run: |
+          set -euo pipefail
+          [[ "$TAYAMA_CLAUDE_CLI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9._-]+)?$ ]] || {
+            echo "::error::Set TAYAMA_CLAUDE_CLI_VERSION to an exact Claude Code CLI version"
+            exit 1
+          }
+          npm install --global "@anthropic-ai/claude-code@$TAYAMA_CLAUDE_CLI_VERSION"
+          claude --version | grep -Fq "$TAYAMA_CLAUDE_CLI_VERSION" || {
+            echo "::error::Installed Claude Code CLI version does not match TAYAMA_CLAUDE_CLI_VERSION"
+            exit 1
+          }
+      - name: Require fixed Harness source
+        shell: bash
+        env:
+          TAYAMA_HARNESS_REPOSITORY: ${{ vars.TAYAMA_HARNESS_REPOSITORY }}
+          TAYAMA_HARNESS_REF: ${{ vars.TAYAMA_HARNESS_REF }}
+          TAYAMA_HARNESS_SKILL_ROOT: ${{ vars.TAYAMA_HARNESS_SKILL_ROOT }}
+        run: |
+          [[ "$TAYAMA_HARNESS_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
+          [[ "$TAYAMA_HARNESS_REF" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$TAYAMA_HARNESS_SKILL_ROOT" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]]
+          case "/$TAYAMA_HARNESS_SKILL_ROOT/" in
+            */../*|*/./*|*//*) echo "::error::TAYAMA_HARNESS_SKILL_ROOT must be a normalized relative path"; exit 1 ;;
+          esac
+          test ! -e "$GITHUB_WORKSPACE/.tayama-harness"
 
-      - name: Check out Harness quality Skill
-        if: ${{ vars.TAYAMA_HARNESS_REPOSITORY != '' && vars.TAYAMA_HARNESS_QUALITY_SKILL_PATH != '' }}
+      - name: Check out trusted Harness Skills
         uses: actions/checkout@v4
         with:
           repository: ${{ vars.TAYAMA_HARNESS_REPOSITORY }}
           ref: ${{ vars.TAYAMA_HARNESS_REF }}
           path: .tayama-harness
-          sparse-checkout: ${{ vars.TAYAMA_HARNESS_QUALITY_SKILL_PATH }}
+          sparse-checkout: ${{ vars.TAYAMA_HARNESS_SKILL_ROOT }}/harness-quality
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      - name: Stage Harness quality Skill outside the repository
-        if: ${{ vars.TAYAMA_HARNESS_REPOSITORY != '' && vars.TAYAMA_HARNESS_QUALITY_SKILL_PATH != '' }}
+      - name: Stage trusted Harness quality Skill
         shell: bash
         env:
-          TAYAMA_HARNESS_QUALITY_SKILL_PATH: ${{ vars.TAYAMA_HARNESS_QUALITY_SKILL_PATH }}
+          TAYAMA_HARNESS_SKILL_ROOT: ${{ vars.TAYAMA_HARNESS_SKILL_ROOT }}
         run: |
-          source="$GITHUB_WORKSPACE/.tayama-harness/$TAYAMA_HARNESS_QUALITY_SKILL_PATH"
-          target="$RUNNER_TEMP/tayama-quality-home/skills/harness-quality/SKILL.md"
-          test -f "$source"
+          set -euo pipefail
+          checkout_root="$GITHUB_WORKSPACE/.tayama-harness"
+          cleanup() {
+            rm -rf -- "$checkout_root"
+          }
+          trap cleanup EXIT
+          test -d "$checkout_root"
+          test ! -L "$checkout_root"
+          test "$(realpath -e "$checkout_root")" = "$(realpath -e "$GITHUB_WORKSPACE")/.tayama-harness"
+          source="$checkout_root/$TAYAMA_HARNESS_SKILL_ROOT/harness-quality"
+          target="$RUNNER_TEMP/tayama-agent-home/skills/harness-quality"
+          test -d "$source"
           test ! -L "$source"
+          test "$(realpath -e "$source")" = "$(realpath -e "$checkout_root")/$TAYAMA_HARNESS_SKILL_ROOT/harness-quality"
+          test -f "$source/SKILL.md"
+          test ! -L "$source/SKILL.md"
+          test ! -e "$target"
+          unexpected="$(find "$source" -mindepth 1 \( -type l -o ! -type d ! -type f \) -print -quit)"
+          test -z "$unexpected"
           mkdir -p "$(dirname "$target")"
-          cp "$source" "$target"
-          rm -rf "$GITHUB_WORKSPACE/.tayama-harness"
+          cp -a -- "$source" "$target"
+          unexpected="$(find "$target" -mindepth 1 \( -type l -o ! -type d ! -type f \) -print -quit)"
+          test -z "$unexpected"
+          test -f "$target/SKILL.md"
+          test ! -L "$target/SKILL.md"
 
-      - name: Require Harness quality Skill
-        if: ${{ vars.TAYAMA_HARNESS_REPOSITORY == '' || vars.TAYAMA_HARNESS_QUALITY_SKILL_PATH == '' }}
-        shell: bash
-        run: |
-          echo "::error::Set TAYAMA_HARNESS_REPOSITORY and TAYAMA_HARNESS_QUALITY_SKILL_PATH before generating a release draft."
-          exit 1
-
-      - name: Generate release draft with Cursor Agent
-        id: generate
-        shell: bash
-        env:
-          CURSOR_HOME: ${{ runner.temp }}/tayama-quality-home
-          CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
-          COMMIT_SHA: ${{ inputs.commit_sha }}
-          ADMISSION_RUN_ID: ${{ inputs.admission_run_id }}
-        run: |
-          evidence="$RUNNER_TEMP/tayama-review-evidence"
-          result="$evidence/runs/$ADMISSION_RUN_ID/result.json"
-          output_dir="$RUNNER_TEMP/tayama-release-draft"
-          output="$output_dir/release-draft.json"
-          skill_file="$CURSOR_HOME/skills/harness-quality/SKILL.md"
-          test -f "$result"
-          test -f "$skill_file"
-          mkdir -p "$output_dir"
-          version=$(sha256sum "$skill_file" | awk '{print $1}')
-          echo "version=sha256:$version" >> "$GITHUB_OUTPUT"
-          prompt=$(cat <<EOF
-          你现在必须实际执行 harness-quality，并为门禁准出生成 release-draft.json。
-
-          先读取并执行这个 Skill：
-          $skill_file
-
-          固定输入：
-          - 业务仓：$GITHUB_WORKSPACE
-          - 最终审查证据：$evidence
-          - 已通过最终 Agent 审查的提交：$COMMIT_SHA
-          - 准入运行：$ADMISSION_RUN_ID
-          - harness-quality 版本：sha256:$version
-
-          先读取 evidence/runs/$ADMISSION_RUN_ID/result.json、diff.patch、gates 和相关源码，再整理真实结果。文档变更跳过 lint/unit-test 时必须如实写明。不要提前把尚未执行的准出 R2 写成已通过，也不要伪造覆盖率或测试结果。
-
-          只返回一个 JSON 对象，不要 Markdown 代码块或额外说明。结构必须是：
-          {"harness_calls":[{"name":"harness-quality","version":"sha256:$version","artifact":"## 真实检查\n...\n## 人工签字\n..."}]}
-
-          artifact 的“真实检查”必须引用本轮实际看到的证据。“人工签字”说明由受保护发布工作流的显式 signoff_by 输入确认，不代替本人签字。
-          EOF
-          )
-          agent_bin="$HOME/.local/bin/agent"
-          "$agent_bin" -p --output-format text --mode plan "$prompt" > "$output"
-          test -s "$output"
-
-      - name: Validate release draft
+      - name: Bind isolated quality report to reviewed commit
         uses: actions/github-script@v7
         env:
-          RELEASE_DRAFT_PATH: ${{ runner.temp }}/tayama-release-draft/release-draft.json
-          EXPECTED_VERSION: ${{ steps.generate.outputs.version }}
+          QUALITY_BINDING_PATH: ${{ runner.temp }}/tayama-quality-binding.json
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+          ADMISSION_RUN_ID: ${{ inputs.admission_run_id }}
+          ADMISSION_ACTIONS_RUN_ID: ${{ inputs.admission_actions_run_id }}
+          EVIDENCE_RUN_ID: ${{ inputs.evidence_run_id }}
+          EVIDENCE_RUN_ATTEMPT: ${{ env.EVIDENCE_RUN_ATTEMPT }}
+          EVIDENCE_ARTIFACT: ${{ inputs.evidence_artifact }}
         with:
           script: |
             const fs = require("fs");
-            let draft;
-            try {
-              draft = JSON.parse(fs.readFileSync(process.env.RELEASE_DRAFT_PATH, "utf8"));
-            } catch (error) {
-              core.setFailed(`release-draft.json is not valid JSON: ${error.message}`);
+            const evidenceRunAttempt = Number(process.env.EVIDENCE_RUN_ATTEMPT);
+            if (!Number.isSafeInteger(evidenceRunAttempt) || evidenceRunAttempt < 1) {
+              core.setFailed("final review evidence run attempt is invalid");
               return;
             }
-            if (!draft || Array.isArray(draft) || typeof draft !== "object" ||
-                Object.keys(draft).join(",") !== "harness_calls") {
-              core.setFailed("release-draft.json must contain only harness_calls");
-              return;
-            }
-            const calls = draft.harness_calls;
-            if (!Array.isArray(calls) || calls.length !== 1) {
-              core.setFailed("release-draft.json must contain exactly one harness-quality call");
-              return;
-            }
-            const call = calls[0];
-            if (!call || Array.isArray(call) || typeof call !== "object" ||
-                Object.keys(call).sort().join(",") !== "artifact,name,version") {
-              core.setFailed("harness-quality call must contain only name, version, and artifact");
-              return;
-            }
-            if (call.name !== "harness-quality" || call.version !== process.env.EXPECTED_VERSION) {
-              core.setFailed("harness-quality name or version does not match the trusted Skill");
-              return;
-            }
-            const artifact = typeof call.artifact === "string" ? call.artifact.trim() : "";
-            if (Buffer.byteLength(artifact, "utf8") > 64 * 1024) {
-              core.setFailed("harness-quality artifact exceeds 64 KiB");
-              return;
-            }
-            const realChecks = artifact.indexOf("## 真实检查");
-            const signoff = artifact.indexOf("## 人工签字");
-            if (realChecks !== 0 || signoff <= realChecks ||
-                artifact.slice(realChecks + "## 真实检查".length, signoff).trim() === "" ||
-                artifact.slice(signoff + "## 人工签字".length).trim() === "") {
-              core.setFailed("harness-quality artifact must contain ordered, non-empty 真实检查 and 人工签字 sections");
-              return;
-            }
-            core.info(`validated ${call.name} ${call.version}`);
+            const binding = {
+              commit_sha: process.env.COMMIT_SHA,
+              admission_run_id: process.env.ADMISSION_RUN_ID,
+              admission_actions_run_id: process.env.ADMISSION_ACTIONS_RUN_ID,
+              evidence_run_id: process.env.EVIDENCE_RUN_ID,
+              evidence_run_attempt: evidenceRunAttempt,
+              evidence_artifact: process.env.EVIDENCE_ARTIFACT,
+            };
+            fs.writeFileSync(process.env.QUALITY_BINDING_PATH, `${JSON.stringify(binding, null, 2)}\n`, "utf8");
+            core.info(`prepared isolated quality binding for ${binding.commit_sha} and ${binding.admission_run_id}`);
 
-      - name: Upload release draft
+      - name: Prepare isolated quality output directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          output_dir="$RUNNER_TEMP/tayama-quality-output"
+          test ! -e "$output_dir"
+          test ! -L "$output_dir"
+          mkdir -p "$output_dir"
+
+      - name: Run isolated quality report
+        id: tayama
+        uses: <owner>/<repository>/.github/actions/tayama-ci@v0.1.4
+        with:
+          operation: quality
+          version: "0.1.4"
+          repo-root: .
+          admission-actions-run-id: ${{ inputs.admission_actions_run_id }}
+          advisor-model: ${{ vars.TAYAMA_ADVISOR_MODEL }}
+          quality-run-dir: ${{ runner.temp }}/tayama-review-evidence/runs/${{ inputs.admission_run_id }}
+          quality-binding-file: ${{ runner.temp }}/tayama-quality-binding.json
+          quality-output-dir: ${{ runner.temp }}/tayama-quality-output
+          agent-runner: ${{ vars.TAYAMA_AGENT_RUNNER || 'codex' }}
+          skill-home: ${{ runner.temp }}/tayama-agent-home
+          runner-api-key: ${{ secrets.TAYAMA_RUNNER_API_KEY }}
+          agent-timeout-seconds: "600"
+          artifact-name: ${{ inputs.release_draft_artifact }}
+
+      - name: Upload isolated quality evidence and release draft
         uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.release_draft_artifact }}
-          path: ${{ runner.temp }}/tayama-release-draft/release-draft.json
+          path: ${{ runner.temp }}/tayama-quality-output
           if-no-files-found: error
           retention-days: ${{ vars.TAYAMA_ARTIFACT_RETENTION_DAYS || '30' }}

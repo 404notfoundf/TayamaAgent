@@ -16,6 +16,7 @@ func TestCIEnvironmentKeepsOnlyAllowedRuntimeAndTraceValues(t *testing.T) {
 		"PYTHONPATH=C:\\untrusted",
 		"TAYAMA_PRIVATE_TOKEN=must-not-leak",
 		"TAYAMA_CACHE_DIR=D:\\TayamaAgent\\cache",
+		"TAYAMA_ADMISSION_ACTIONS_RUN_ID=123456789",
 		"TAYAMA_TRIGGER_BY=alice",
 		"OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4317",
 		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://collector:4318/v1/traces",
@@ -42,6 +43,7 @@ func TestCIEnvironmentKeepsOnlyAllowedRuntimeAndTraceValues(t *testing.T) {
 		}
 	}
 	expected := map[string]string{
+		"TAYAMA_ADMISSION_ACTIONS_RUN_ID":    "123456789",
 		"TAYAMA_BASELINE":                    "main",
 		"TAYAMA_CACHE_DIR":                   "D:\\TayamaAgent\\cache",
 		"TAYAMA_TRIGGER_KIND":                "ci",

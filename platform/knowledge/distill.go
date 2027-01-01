@@ -18,28 +18,10 @@ func Distill(root, sessionPath string, proposal *Proposal) (Result, error) {
 		return Result{}, err
 	}
 	result := baseResult(ActionDistill)
-	sessionTarget := strings.TrimSpace(sessionPath)
-	if sessionTarget == "" {
-		return result, contracts.Errorf("缺少会话文件")
-	}
-	if !filepath.IsAbs(sessionTarget) {
-		sessionTarget = filepath.Join(root, filepath.FromSlash(sessionTarget))
-	}
-	sessionTarget, err = filepath.Abs(sessionTarget)
+	sessionText, err := readDistillSession(root, sessionPath)
 	if err != nil {
-		return result, contracts.Errorf("无法定位会话文件：%v", err)
+		return result, err
 	}
-	sessionBody, truncated, err := contracts.ReadRegularFile(sessionTarget, maxSessionBytes)
-	if os.IsNotExist(err) {
-		return result, contracts.Errorf("会话文件不存在或不是普通文件：%s", sessionPath)
-	}
-	if err != nil {
-		return result, contracts.Errorf("无法读取会话文件：%v", err)
-	}
-	if truncated {
-		return result, contracts.Errorf("会话文件过大：%s", sessionPath)
-	}
-	sessionText := normalizeNewlines(string(sessionBody))
 	sessionEvidence := "session:" + digestText(sessionText)
 	result.Evidence = []string{sessionEvidence}
 	if proposal == nil {

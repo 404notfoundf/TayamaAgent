@@ -23,43 +23,31 @@ func agentReviewPrompt(skill, runID string) string {
 ## 固定输入
 
 - run_id：%s
-- 证据目录：TAYAMA_ADAPTER_EVIDENCE/evidence
+- 证据目录：TAYAMA_ADAPTER_EVIDENCE（该变量已指向运行目录的 evidence 目录；响应中的 evidence_refs 仍使用运行目录相对路径 evidence/<相对路径>）
 - 业务仓副本：TAYAMA_ADAPTER_REPO
 - 先读取 evidence/review-request.json、evidence/diff.patch、工具结论和相关源码
 - 如果 review-request.json 提供 context，先读取 evidence/context/pack.json，再按结果引用加载相关调用方、测试、配置和知识摘录，最后按需查看业务仓副本
 - 如果业务仓存在 knowledge/README.md，只按索引加载当前改动相关的说明
-- review-request.json 的 harness_required 列出必需 Harness Skill；必须实际执行，version 使用对应 SKILL.md 的 sha256，artifact 必须满足该 Skill 的证据要求
-- review-request.json 的 advisor.triggers 列出按需第二意见的触发条件；非空时实际调用 advisor.allowed 中的适用 Skill，空列表时不得调用 Advisor
+- review-request.json 的 harness_required 和 advisor 由平台在主管线结束后启动独立隔离 Runner 执行；你不得自行执行或自报这些 Skill
 
 ## 输出
 
-把唯一 JSON 写入 TAYAMA_ADAPTER_OUTPUT。不要添加 Markdown 代码块。结构必须是：
+在最终回答中直接返回唯一 JSON，由宿主从可信标准输出捕获。不要添加 Markdown 代码块。结构必须是：
 
 {
   "conclusion": {
     "summary": "...",
     "findings": [],
     "previous": [],
-    "harness_calls": [
-      {
-        "name": "arch-review|security-audit",
-        "version": "sha256:<SKILL.md 实际哈希>",
-        "artifact": "本次第二意见",
-        "role": "advisor",
-        "trigger": "advisor.triggers 中的一项",
-        "outcome": "ok|timeout|failed",
-        "duration_ms": 1000,
-        "error": "仅失败或超时填写"
-      }
-    ]
+    "harness_calls": []
   },
   "evidence_refs": ["evidence/diff.patch"],
   "model": {"provider": "...", "name": "...", "version": "...", "parameters": {}},
   "cost": {"amount": 0, "currency": "USD"}
 }
 
-findings、previous 和 harness_calls 必须使用 Skill 中定义的字段。没有问题也要给出 summary 和空 findings。evidence_refs 必须引用本次运行目录中实际存在的证据。模型信息必须来自实际执行器；成本没有计量时显式填 0，不得猜测。不得伪造未执行的 Harness 调用。
-Advisor 是可选第二意见，不替代主审查。没有触发条件时省略 role=advisor 的调用。超时或失败保留主审查原 findings 和状态，只记录 outcome、duration_ms 与 error；Advisor 结论不能自动把准入升级为 PASS，也不能自行制造 HIGH。
+findings 和 previous 必须使用 Skill 中定义的字段。没有问题也要给出 summary 和空 findings。evidence_refs 必须引用本次运行目录中实际存在的证据。模型信息必须来自实际执行器；成本没有计量时显式填 0，不得猜测。
+harness_calls 必须为空数组。平台会独立执行必需 Harness Skill 和已触发的 Advisor；主模型自报任何 Harness 或 Advisor 调用都会被判定为违规并使审查保持 PARTIAL。Advisor 只作为第二意见记录，不能自动把准入升级为 PASS，也不能自行制造 HIGH。
 `, runID, skill, runID)
 }
 
@@ -96,6 +84,9 @@ func AgentReview(
 	if _, err := os.Stat(filepath.Join(record.Evidence, "review-request.json")); err != nil {
 		return nil, evaluation.AdapterExecution{}, contracts.Errorf("%s 没有等待提交的审查", record.RunID)
 	}
+	if err := verifyAdmissionActionsRunRecord(record); err != nil {
+		return nil, evaluation.AdapterExecution{}, err
+	}
 	if strings.TrimSpace(runner) == "" {
 		return nil, evaluation.AdapterExecution{
 			Outcome: evaluation.AdapterOutcomeNotRun, Reason: "未配置真实 Agent 执行器",
@@ -121,6 +112,7 @@ func AgentReview(
 		Agent: "gate", CaseName: record.RunID, Runner: runner, Args: args,
 		RepoDir: repo, RunDir: record.Path, EvidenceDir: record.Evidence, SkillFile: resolvedSkill,
 		Prompt: agentReviewPrompt(string(skill), record.RunID), TimeoutSeconds: timeout,
+		Isolated: true, RequireTrustedTelemetry: true,
 	})
 	outputRef := "evidence/adapter/runner.log"
 	if execution.Outcome == evaluation.AdapterOutcomePass {
@@ -135,15 +127,49 @@ func AgentReview(
 	if execution.Outcome != evaluation.AdapterOutcomePass {
 		return nil, execution, nil
 	}
+	execution, err = applyGateRequiredHarness(
+		execution, repo, record, runner, args, timeout,
+	)
+	if err != nil {
+		return nil, execution, err
+	}
+	request, err := contracts.ReadObject(filepath.Join(record.Evidence, "review-request.json"))
+	if err != nil {
+		return nil, execution, err
+	}
 	submitted := map[string]any{}
 	for key, value := range execution.Response.Conclusion {
 		submitted[key] = value
 	}
+	primary := copyAdvisorPrimary(execution.Response.Conclusion)
+	calls := stripAdvisorHarnessCalls(execution.Response.Conclusion["harness_calls"])
+	advisorCall, advisorExecution, err := runGateAdvisor(
+		repo, record, runner, args, timeout,
+		gateAdvisorPolicyFromRequest(request), primary,
+	)
+	if err != nil {
+		return nil, execution, err
+	}
+	if advisorCall != nil {
+		calls = append(calls, advisorCall)
+		execution.DurationMS += advisorExecution.DurationMS
+		if advisorExecution.Response.Cost.Currency != "" ||
+			advisorExecution.Response.Cost.Amount != 0 ||
+			advisorExecution.Response.Cost.Source != "" ||
+			advisorExecution.Response.Cost.Usage != nil {
+			combined, combineErr := evaluation.CombineAdapterCosts(
+				execution.Response.Cost, advisorExecution.Response.Cost,
+			)
+			if combineErr != nil {
+				return nil, execution, combineErr
+			}
+			execution.Response.Cost = combined
+		}
+	}
+	submitted["harness_calls"] = calls
 	submitted["evidence_refs"] = execution.Response.EvidenceRefs
 	submitted["model"] = evaluation.AdapterModelMap(execution.Response.Model)
-	submitted["cost"] = map[string]any{
-		"amount": execution.Response.Cost.Amount, "currency": execution.Response.Cost.Currency,
-	}
+	submitted["cost"] = evaluation.AdapterCostMap(execution.Response.Cost)
 	result, err := SubmitReview(record.RunID, submitted, repo)
 	return result, execution, err
 }

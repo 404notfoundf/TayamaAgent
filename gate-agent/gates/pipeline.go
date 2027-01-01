@@ -11,6 +11,7 @@ import (
 	"time"
 
 	contracts "tayamaagent.local/platform/contracts"
+	"tayamaagent.local/platform/evaluation"
 	"tayamaagent.local/platform/harness"
 	"tayamaagent.local/platform/repocontext"
 	agentruntime "tayamaagent.local/platform/runtime"
@@ -192,15 +193,110 @@ func previousHigh(repo, previous string) (previousInfo, []string) {
 func gateSummary(results []map[string]any) []map[string]any {
 	summary := make([]map[string]any, len(results))
 	for index, item := range results {
-		summary[index] = map[string]any{
+		value := map[string]any{
 			"id": contracts.String(item, "gate_id"), "status": contracts.String(item, "status"),
 			"reason": item["reason"], "evidence_ref": "evidence/gates/" + contracts.String(item, "gate_id") + ".json",
 		}
+		for _, key := range []string{"required", "areas", "custom", "observed_area"} {
+			if itemValue, exists := item[key]; exists {
+				value[key] = itemValue
+			}
+		}
+		summary[index] = value
 	}
 	return summary
 }
 
+func gateAllowsArea(gate GateConfig, observed string) bool {
+	if len(gate.Areas) == 0 {
+		return true
+	}
+	for _, area := range gate.Areas {
+		if area == "any" || area == observed {
+			return true
+		}
+	}
+	return false
+}
+
+func scriptGateSkipReason(gate GateConfig, area map[string]any) string {
+	observed := contracts.String(area, "kind")
+	if gate.ID == "lint" || gate.ID == "unit-test" {
+		if observed == "docs" {
+			return docSkip
+		}
+		return ""
+	}
+	if !gate.Custom || gateAllowsArea(gate, observed) {
+		return ""
+	}
+	if observed == "" {
+		observed = "未知"
+	}
+	return "变更区域 " + observed + " 不在 Gate " + gate.ID + " 的 areas 中"
+}
+
+func releaseCheckRequired(item map[string]any) bool {
+	if value, ok := item["required"].(bool); ok {
+		return value
+	}
+	return true
+}
+
+func validateAdmissionActionsRunID(value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", nil
+	}
+	if len(value) > 20 || value[0] == '0' {
+		return "", contracts.Errorf("TAYAMA_ADMISSION_ACTIONS_RUN_ID 必须是正整数 Actions 运行 ID")
+	}
+	for _, character := range value {
+		if character < '0' || character > '9' {
+			return "", contracts.Errorf("TAYAMA_ADMISSION_ACTIONS_RUN_ID 必须是正整数 Actions 运行 ID")
+		}
+	}
+	return value, nil
+}
+
+func currentAdmissionActionsRunID() (string, error) {
+	return validateAdmissionActionsRunID(os.Getenv("TAYAMA_ADMISSION_ACTIONS_RUN_ID"))
+}
+
+func verifyAdmissionActionsRunRecord(record agentruntime.RunRecord) error {
+	expected, err := currentAdmissionActionsRunID()
+	if err != nil || expected == "" {
+		return err
+	}
+	result, err := record.Result()
+	if err != nil {
+		return err
+	}
+	recorded := strings.TrimSpace(contracts.String(result, "admission_actions_run_id"))
+	if recorded != expected {
+		return contracts.Errorf(
+			"准入结果绑定的原始 Actions admission run ID 不一致：期望 %s，实际 %q",
+			expected, recorded,
+		)
+	}
+	return nil
+}
+
 func finishAdmission(repo string, record agentruntime.RunRecord, extraWarnings []string) (map[string]any, error) {
+	actionsRunID, err := currentAdmissionActionsRunID()
+	if err != nil {
+		return nil, err
+	}
+	if actionsRunID == "" {
+		if existing, resultErr := record.Result(); resultErr == nil {
+			actionsRunID, err = validateAdmissionActionsRunID(
+				contracts.String(existing, "admission_actions_run_id"),
+			)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 	plan, err := contracts.ReadObject(filepath.Join(record.EvidencePath(), "plan.json"))
 	if err != nil {
 		return nil, err
@@ -356,6 +452,9 @@ func finishAdmission(repo string, record agentruntime.RunRecord, extraWarnings [
 		"warnings": warnings, "human_action": action, "evidence_refs": evidence,
 		"compare": nil, "harness_calls": harnessCalls, "advisor": advisor,
 	}
+	if actionsRunID != "" {
+		result["admission_actions_run_id"] = actionsRunID
+	}
 	if registrySource != nil {
 		result["registry"] = registrySource
 	}
@@ -364,7 +463,25 @@ func finishAdmission(repo string, record agentruntime.RunRecord, extraWarnings [
 	}
 	if submitted, err := contracts.ReadObject(filepath.Join(record.EvidencePath(), "review-submitted.json")); err == nil {
 		result["model"] = contracts.ModelMetadata(submitted["model"])
+		if submitted["cost"] != nil {
+			result["cost"] = submitted["cost"]
+		}
 	}
+	for _, ref := range []string{
+		"evidence/adapter/response.json",
+		"evidence/adapter/" + evaluation.RunnerTelemetryArtifact,
+		"evidence/adapter/runner-telemetry.json",
+		"evidence/advisor/result.json",
+		"evidence/advisor/response.json",
+		"evidence/advisor/runner.log",
+		"evidence/advisor/" + evaluation.RunnerTelemetryArtifact,
+		"evidence/advisor/runner-telemetry.json",
+	} {
+		if record.HasEvidence(ref) && !containString(evidence, ref) {
+			evidence = append(evidence, ref)
+		}
+	}
+	result["evidence_refs"] = evidence
 	if previous.loaded {
 		result["compare"] = CompareRuns(contracts.String(input, "prev_run_id"), previous.items, findings, results)
 	}
@@ -623,24 +740,30 @@ func admission(
 	}
 	results := []map[string]any{area}
 	jobs := []scriptGateJob{}
-	for _, gateID := range []string{"lint", "unit-test"} {
-		if !selectedSet[gateID] {
+	for _, gate := range configSelected {
+		if gate.ID == "scope" || gate.Runner != "script" {
 			continue
 		}
-		skipReason := ""
-		if contracts.String(area, "kind") == "docs" {
-			skipReason = docSkip
+		command := gate.Command
+		switch gate.ID {
+		case "lint":
+			command = config.Commands["lint"]
+		case "unit-test":
+			command = config.Commands["test"]
 		}
 		job := scriptGateJob{
-			ID: gateID, Command: config.Commands[commandKey[gateID]],
+			ID: gate.ID, Command: command,
 			Prepare: config.Commands["prepare"], Ranges: area["changed_lines"],
-			SkipReason: skipReason,
+			SkipReason:     scriptGateSkipReason(gate, area),
+			TimeoutSeconds: gate.TimeoutSeconds, Required: gate.Required,
+			Areas: append([]string(nil), gate.Areas...), Custom: gate.Custom,
+			ObservedArea: contracts.String(area, "kind"),
 			Materialize: func(context.Context) (*agentruntime.CacheDirectoryLease, error) {
 				return workspaceFromReplay(replayDir)
 			},
 		}
-		if gateID == "unit-test" {
-			files := contracts.StringSlice(area["files"])
+		if gate.ID == "unit-test" {
+			files := append([]string(nil), contracts.StringSlice(area["files"])...)
 			job.Check = func(workspace string) string {
 				return relatedTestGap(workspace, files)
 			}
@@ -666,6 +789,7 @@ func admission(
 	}
 	plan := map[string]any{
 		"selected": selected, "required": required, "missing": missing, "warnings": warnings,
+		"area": contracts.String(area, "kind"),
 	}
 	if err := record.WriteJSONFile("evidence/plan.json", plan); err != nil {
 		return nil, err
@@ -674,6 +798,23 @@ func admission(
 }
 
 func SubmitReview(runID string, submitted map[string]any, repoRoot string) (map[string]any, error) {
+	return submitReview(runID, submitted, repoRoot, true)
+}
+
+// SubmitReviewRecorded is the explicit compatibility path for a
+// model-produced review file. It accepts recorded Harness calls without a
+// platform ledger; formal AgentReview and real backtests continue to require
+// the platform execution ledger through SubmitReview.
+func SubmitReviewRecorded(runID string, submitted map[string]any, repoRoot string) (map[string]any, error) {
+	return submitReview(runID, submitted, repoRoot, false)
+}
+
+func submitReview(
+	runID string,
+	submitted map[string]any,
+	repoRoot string,
+	requirePlatformHarness bool,
+) (map[string]any, error) {
 	root, err := agentruntime.BusinessRepoRoot(repoRoot)
 	if err != nil {
 		return nil, err
@@ -693,13 +834,20 @@ func SubmitReview(runID string, submitted map[string]any, repoRoot string) (map[
 	var result map[string]any
 	err = record.Update(func(update *agentruntime.RunUpdate) error {
 		var updateErr error
-		result, updateErr = submitReviewUpdate(repo, update, submitted)
+		result, updateErr = submitReviewUpdate(
+			repo, update, submitted, requirePlatformHarness,
+		)
 		return updateErr
 	})
 	return result, err
 }
 
-func submitReviewUpdate(repo string, record *agentruntime.RunUpdate, submitted map[string]any) (map[string]any, error) {
+func submitReviewUpdate(
+	repo string,
+	record *agentruntime.RunUpdate,
+	submitted map[string]any,
+	requirePlatformHarness bool,
+) (map[string]any, error) {
 	input, err := record.Input()
 	if err != nil {
 		return nil, err
@@ -712,6 +860,9 @@ func submitReviewUpdate(repo string, record *agentruntime.RunUpdate, submitted m
 	}
 	old, err := record.Result()
 	if err != nil {
+		return nil, err
+	}
+	if err := verifyAdmissionActionsRunRecord(record); err != nil {
 		return nil, err
 	}
 	if contracts.String(old, "human_action") != "submit_review" && contracts.String(old, "status") != "NOT_RUN" {
@@ -732,7 +883,9 @@ func submitReviewUpdate(repo string, record *agentruntime.RunUpdate, submitted m
 		return nil, err
 	}
 	previous, _ := previousHigh(repo, contracts.String(input, "prev_run_id"))
-	if _, err := AcceptReview(repo, record, area, submitted, previous.items); err != nil {
+	if _, err := acceptReview(
+		repo, record, area, submitted, previous.items, requirePlatformHarness,
+	); err != nil {
 		return nil, err
 	}
 	return finishAdmission(repo, record, nil)
@@ -816,8 +969,27 @@ func ReleaseRun(
 		return notRun(record, repo, "release", err.Error())
 	}
 	var latestIntegrityErr error
+	var latestResult map[string]any
+	admissionActionsRunID := ""
 	if latest != nil {
 		latestIntegrityErr = latest.VerifyIntegrity()
+		if latestIntegrityErr == nil {
+			latestResult, err = latest.Result()
+			if err != nil {
+				return nil, err
+			}
+			if err := verifyAdmissionActionsRunRecord(latest); err != nil {
+				_ = record.Trace("prepare", "NOT_RUN", agentruntime.TraceOptions{Detail: err.Error()})
+				return notRun(record, repo, "release", err.Error())
+			}
+			admissionActionsRunID, err = validateAdmissionActionsRunID(
+				contracts.String(latestResult, "admission_actions_run_id"),
+			)
+			if err != nil {
+				_ = record.Trace("prepare", "NOT_RUN", agentruntime.TraceOptions{Detail: err.Error()})
+				return notRun(record, repo, "release", err.Error())
+			}
+		}
 	}
 	var latestRegistryErr error
 	var registry registrySnapshot
@@ -842,11 +1014,7 @@ func ReleaseRun(
 	}
 	var area map[string]any
 	if latest != nil && latestIntegrityErr == nil {
-		result, err := latest.Result()
-		if err != nil {
-			return nil, err
-		}
-		area, _ = result["scope"].(map[string]any)
+		area, _ = latestResult["scope"].(map[string]any)
 	}
 	base := ""
 	if area != nil {
@@ -881,7 +1049,6 @@ func ReleaseRun(
 		check("R1", "最近一次 admission", "NOT_RUN",
 			latest.RunID+" 缺少可信注册表证据："+latestRegistryErr.Error())
 	} else {
-		latestResult, _ := latest.Result()
 		if contracts.String(latestResult, "status") != "PASS" {
 			check("R1", "最近一次 admission", "BLOCKED",
 				latest.RunID+" 为 "+contracts.String(latestResult, "status"))
@@ -892,56 +1059,83 @@ func ReleaseRun(
 		}
 	}
 	selected := config.Select("release")
+	materialize := func(ctx context.Context) (*agentruntime.CacheDirectoryLease, error) {
+		var workspace *agentruntime.CacheDirectoryLease
+		_, err := captureStableWorkspace(repo, base, func(snapshot workspaceSnapshot) error {
+			if snapshot != initialSnapshot {
+				return contracts.Errorf("工作区在准出检查期间发生变化，请重新运行 admission")
+			}
+			patch, err := currentPatch(repo, base)
+			if err != nil {
+				return contracts.Errorf("无法保存当前快照：%v", err)
+			}
+			input, err := record.Input()
+			if err != nil {
+				return contracts.Errorf("无法读取运行输入：%v", err)
+			}
+			workspace, err = workspaceFromRepo(ctx, repo, base, patch, input, registry)
+			return err
+		})
+		return workspace, err
+	}
+	areaKind := contracts.String(area, "kind")
 	includeUnit := false
-	for _, item := range selected {
-		if item.ID == "unit-test" {
+	customGates := []GateConfig{}
+	jobs := []scriptGateJob{}
+	for _, selectedGate := range selected {
+		gate := selectedGate
+		switch {
+		case gate.ID == "unit-test":
 			includeUnit = true
+			skipReason := ""
+			if areaKind == "docs" && current == contracts.String(area, "fingerprint") {
+				skipReason = docSkip
+			}
+			files := []string{}
+			if area != nil {
+				files = append(files, contracts.StringSlice(area["files"])...)
+			}
+			jobs = append(jobs, scriptGateJob{
+				ID: "unit-test", Command: config.Commands["test"],
+				Prepare: config.Commands["prepare"], Ranges: map[string]any{},
+				SkipReason: skipReason, Required: gate.Required,
+				Areas: append([]string(nil), gate.Areas...), ObservedArea: areaKind,
+				Materialize: materialize,
+				Check: func(workspace string) string {
+					return relatedTestGap(workspace, files)
+				},
+			})
+		case gate.Custom && gate.Runner == "script":
+			customGates = append(customGates, gate)
+			ranges := map[string]any{}
+			if value, ok := area["changed_lines"].(map[string]any); ok {
+				ranges = value
+			}
+			jobs = append(jobs, scriptGateJob{
+				ID: gate.ID, Command: gate.Command,
+				Prepare: config.Commands["prepare"], Ranges: ranges,
+				SkipReason:     scriptGateSkipReason(gate, area),
+				TimeoutSeconds: gate.TimeoutSeconds, Required: gate.Required,
+				Areas: append([]string(nil), gate.Areas...), Custom: true,
+				ObservedArea: areaKind, Materialize: materialize,
+			})
 		}
 	}
-	results := []map[string]any{}
-	if includeUnit {
-		docsOnly := area != nil && contracts.String(area, "kind") == "docs" && current == contracts.String(area, "fingerprint")
-		skipReason := ""
-		if docsOnly {
-			skipReason = docSkip
-		}
-		files := []string{}
-		if area != nil {
-			files = contracts.StringSlice(area["files"])
-		}
-		job := scriptGateJob{
-			ID: "unit-test", Command: config.Commands["test"],
-			Prepare: config.Commands["prepare"], Ranges: map[string]any{},
-			SkipReason: skipReason,
-			Materialize: func(ctx context.Context) (*agentruntime.CacheDirectoryLease, error) {
-				var workspace *agentruntime.CacheDirectoryLease
-				_, err := captureStableWorkspace(repo, base, func(snapshot workspaceSnapshot) error {
-					if snapshot != initialSnapshot {
-						return contracts.Errorf("工作区在准出检查期间发生变化，请重新运行 admission")
-					}
-					patch, err := currentPatch(repo, base)
-					if err != nil {
-						return contracts.Errorf("无法保存当前快照：%v", err)
-					}
-					input, err := record.Input()
-					if err != nil {
-						return contracts.Errorf("无法读取运行输入：%v", err)
-					}
-					workspace, err = workspaceFromRepo(ctx, repo, base, patch, input, registry)
-					return err
-				})
-				return workspace, err
-			},
-			Check: func(workspace string) string {
-				return relatedTestGap(workspace, files)
-			},
-		}
-		gateResults, err := runScriptGateJobs(record, []scriptGateJob{job}, config.GateSeconds, deadline)
+	gateResults := []map[string]any{}
+	if len(jobs) > 0 {
+		var err error
+		gateResults, err = runScriptGateJobs(record, jobs, config.GateSeconds, deadline)
 		if err != nil {
 			return nil, err
 		}
-		result := gateResults[0]
-		results = append(results, result)
+	}
+	results := append([]map[string]any(nil), gateResults...)
+	byID := map[string]map[string]any{}
+	for _, result := range gateResults {
+		byID[contracts.String(result, "gate_id")] = result
+	}
+	if includeUnit {
+		result := byID["unit-test"]
 		status := contracts.String(result, "status")
 		if status == "SKIPPED" {
 			status = "PASS"
@@ -954,8 +1148,23 @@ func ReleaseRun(
 	} else {
 		check("R2", "单测", "NOT_RUN", "注册表的 release 未包含 unit-test")
 	}
+	for _, gate := range customGates {
+		result := byID[gate.ID]
+		status := contracts.String(result, "status")
+		if status == "SKIPPED" {
+			status = "PASS"
+		}
+		detail := stringValue(result["reason"])
+		if detail == "" {
+			detail = "通过：" + contracts.String(result, "command")
+		}
+		check("gate:"+gate.ID, "自定义 Gate "+gate.ID, status, detail)
+		item := items[len(items)-1]
+		item["gate_id"], item["required"] = gate.ID, gate.Required
+		item["areas"] = append([]string(nil), gate.Areas...)
+		item["area"] = areaKind
+	}
 	if latest != nil {
-		latestResult, _ := latest.Result()
 		high := []string{}
 		for _, item := range contracts.Objects(latestResult["findings"]) {
 			if IsOpenHigh(item) {
@@ -987,7 +1196,7 @@ func ReleaseRun(
 		if err := record.WriteJSONFile("evidence/release-submitted.json", submitted); err != nil {
 			return nil, err
 		}
-		calls, problems, err := harness.Record(record, harness.Policy{
+		calls, problems, err := harness.RecordRecorded(record, harness.Policy{
 			Agent: "gate", InputRef: "evidence/release-submitted.json",
 			Allowed: []string{"harness-quality"}, Required: []string{"harness-quality"},
 			Sections: map[string][]string{"harness-quality": {"## 真实检查", "## 人工签字"}},
@@ -1013,6 +1222,9 @@ func ReleaseRun(
 	}
 	statuses := []string{}
 	for _, item := range items {
+		if !releaseCheckRequired(item) {
+			continue
+		}
 		statuses = append(statuses, contracts.String(item, "status"))
 	}
 	status := contracts.Worst(statuses)
@@ -1025,6 +1237,9 @@ func ReleaseRun(
 	}
 	failed := []string{}
 	for _, item := range items {
+		if !releaseCheckRequired(item) {
+			continue
+		}
 		if contracts.String(item, "status") == status {
 			failed = append(failed, contracts.String(item, "id")+" "+contracts.String(item, "detail"))
 		}
@@ -1058,6 +1273,9 @@ func ReleaseRun(
 	}
 	if latest != nil {
 		result["admission_run_id"] = latest.RunID
+	}
+	if admissionActionsRunID != "" {
+		result["admission_actions_run_id"] = admissionActionsRunID
 	}
 	return record.Finish(result, Card(result, rerun(repo, "release", nil)))
 }

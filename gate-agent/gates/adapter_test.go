@@ -16,7 +16,7 @@ import (
 
 func gateAdapterCase(t *testing.T) (string, string) {
 	t.Helper()
-	installTestHarnessSkills(t, "expert-reviewer", "harness-quality")
+	installTestHarnessSkills(t, "expert-reviewer", "harness-quality", "arch-review")
 	useCaseToolPath(t)
 	_, file, _, _ := runtime.Caller(0)
 	module := filepath.Join(filepath.Dir(file), "..")
@@ -31,7 +31,7 @@ func gateAdapterCase(t *testing.T) (string, string) {
 	if err := contracts.WriteIntegrityManifest(filepath.Join(root, "percent-semantics")); err != nil {
 		t.Fatal(err)
 	}
-	return root, filepath.Join(module, ".cursor", "skills", "gate-agent", "SKILL.md")
+	return root, filepath.Join(module, "skills", "gate-agent", "SKILL.md")
 }
 
 func gateAdapterRunner(t *testing.T, response map[string]any, promptNeedle string) (string, []string) {
@@ -69,19 +69,17 @@ func gateAdapterResponse() map[string]any {
 				"suggestion": "恢复除以 100", "verify": "补充 percent=15 的单测并复跑门禁",
 				"scope": "incremental",
 			}},
-			"previous": []any{},
-			"harness_calls": []any{map[string]any{
-				"name":     "expert-reviewer",
-				"version":  fixtureHarnessVersion("expert-reviewer"),
-				"artifact": "## Spec\npercent=15 的语义要求换算为 0.15。\n## Standards\n实现直接乘以 15，未按百分比换算，结论为 HIGH。",
-			}},
+			"previous":      []any{},
+			"harness_calls": []any{},
 		},
 		"evidence_refs": []any{"evidence/diff.patch"},
 		"model": map[string]any{
 			"provider": "test", "name": "gate-adapter", "version": "1",
 			"parameters": map[string]any{"temperature": 0},
 		},
-		"cost": map[string]any{"amount": 0.25, "currency": "USD"},
+		"cost": map[string]any{
+			"amount": 0.25, "currency": "USD", "source": "runner-telemetry",
+		},
 	}
 }
 
@@ -104,7 +102,8 @@ func TestRealGateBacktest(t *testing.T) {
 	cases, skill := gateAdapterCase(t)
 	runner, args := gateAdapterRunner(t, gateAdapterResponse(), "门禁 Agent")
 	report, err := BacktestWithOptions(evaluation.BacktestOptions{
-		CasesDir: cases, Runner: runner, RunnerArgs: args, SkillFile: skill, TimeoutSeconds: 30,
+		CasesDir: cases, Runner: runner, RunnerArgs: args, SkillFile: skill,
+		TimeoutSeconds: 30, BudgetTokens: 10000,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -118,9 +117,16 @@ func TestRealGateBacktest(t *testing.T) {
 		report.Cases[0].GraderModel.Name != "gate-grader" ||
 		report.Cases[0].Model == nil ||
 		report.Cases[0].Model.Name != "gate-adapter" ||
+		report.Cases[0].Advisor == nil ||
+		report.Cases[0].Advisor.Status != "completed" ||
 		!report.Cases[0].SemanticReview || len(report.Cases[0].GraderEvidenceRefs) == 0 ||
-		report.TotalCost["USD"] != 1.5 {
-		t.Fatalf("真实适配器回测结果不正确：%+v", report)
+		len(report.TotalCost) != 0 || report.UnmeteredRuns != 3 ||
+		report.TotalTokens != 120 || report.BudgetTokens != 10000 ||
+		report.BudgetEnforcement != "post_case" ||
+		report.Cases[0].Cost == nil || report.Cases[0].Cost.CostKnown() ||
+		report.Cases[0].CaseBudgetUSD == nil {
+		t.Fatalf("真实适配器回测结果不正确：cost=%v total=%v advisor=%+v report=%+v",
+			report.Cases[0].Cost, report.TotalCost, report.Cases[0].Advisor, report)
 	}
 	if !strings.HasPrefix(report.ConfigHash, "sha256:") ||
 		!strings.HasPrefix(report.Versions.SkillVersion, "sha256:") ||
@@ -164,23 +170,41 @@ func TestRealGateBacktestFailures(t *testing.T) {
 		delete(response, "cost")
 		runner, args := gateAdapterRunner(t, response, "门禁 Agent")
 		report, err := BacktestWithOptions(evaluation.BacktestOptions{
-			CasesDir: cases, Runner: runner, RunnerArgs: args, SkillFile: skill, TimeoutSeconds: 30,
+			CasesDir: cases, Runner: runner, RunnerArgs: args, SkillFile: skill,
+			TimeoutSeconds: 30, BudgetTokens: 10000,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if report.Partial != 3 || report.Passed != 0 {
+		if report.Partial != 1 || report.NotRun != 2 || !report.Aborted || report.Passed != 0 {
 			t.Fatalf("缺少成本契约应为 PARTIAL：%+v", report)
+		}
+	})
+
+	t.Run("self-reported required harness is partial", func(t *testing.T) {
+		cases, skill := gateAdapterCase(t)
+		response := gateAdapterResponse()
+		response["conclusion"].(map[string]any)["harness_calls"] = expertReviewHarness()
+		runner, args := gateAdapterRunner(t, response, "门禁 Agent")
+		report, err := BacktestWithOptions(evaluation.BacktestOptions{
+			CasesDir: cases, Runner: runner, RunnerArgs: args, SkillFile: skill,
+			TimeoutSeconds: 30, Repeats: 1, BudgetTokens: 10000,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report.Partial != 1 || report.Passed != 0 ||
+			report.Cases[0].ActualStatus != "PARTIAL" {
+			t.Fatalf("主模型自报必需 Harness 必须保持 PARTIAL：%+v", report)
 		}
 	})
 
 	t.Run("budget overrun is explicit", func(t *testing.T) {
 		cases, skill := gateAdapterCase(t)
 		runner, args := gateAdapterRunner(t, gateAdapterResponse(), "门禁 Agent")
-		budget := 0.20
 		report, err := BacktestWithOptions(evaluation.BacktestOptions{
 			CasesDir: cases, Runner: runner, RunnerArgs: args, SkillFile: skill,
-			TimeoutSeconds: 30, Budget: &budget,
+			TimeoutSeconds: 30, BudgetTokens: 5,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -191,7 +215,7 @@ func TestRealGateBacktestFailures(t *testing.T) {
 		}
 	})
 
-	t.Run("case budget overrun aborts the dataset", func(t *testing.T) {
+	t.Run("case USD budget without trusted cost aborts the dataset", func(t *testing.T) {
 		cases, skill := gateAdapterCase(t)
 		caseFile := filepath.Join(cases, "percent-semantics", "case.yml")
 		body, err := os.ReadFile(caseFile)
@@ -212,8 +236,26 @@ func TestRealGateBacktestFailures(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if report.BudgetExceeded != 1 || report.NotRun != 2 || !report.Aborted {
-			t.Fatalf("Case 预算超限应中止剩余运行：%+v", report)
+		if report.BudgetExceeded != 0 || report.NotRun != 2 || !report.Aborted ||
+			!strings.Contains(report.AbortReason, "无法验证美元预算") {
+			t.Fatalf("无法验证 Case 美元预算时应中止剩余运行：%+v", report)
+		}
+	})
+
+	t.Run("explicit USD budget still rejects Runner unknown cost", func(t *testing.T) {
+		cases, skill := gateAdapterCase(t)
+		runner, args := gateAdapterRunner(t, gateAdapterResponse(), "门禁 Agent")
+		usdBudget := 1.0
+		report, err := BacktestWithOptions(evaluation.BacktestOptions{
+			CasesDir: cases, Runner: runner, RunnerArgs: args, SkillFile: skill,
+			TimeoutSeconds: 30, Budget: &usdBudget, BudgetTokens: 10000,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report.BudgetExceeded != 0 || report.Partial != 1 || report.NotRun != 2 ||
+			!report.Aborted || !strings.Contains(report.AbortReason, "无法验证美元预算") {
+			t.Fatalf("显式 USD 预算不得因 Token 预算而豁免未知成本：%+v", report)
 		}
 	})
 
@@ -225,7 +267,7 @@ func TestRealGateBacktestFailures(t *testing.T) {
 			t, gateAdapterResponse(), grade, "门禁 Agent")
 		report, err := BacktestWithOptions(evaluation.BacktestOptions{
 			CasesDir: cases, Runner: runner, RunnerArgs: args, SkillFile: skill,
-			TimeoutSeconds: 30, Repeats: 1,
+			TimeoutSeconds: 30, Repeats: 1, BudgetTokens: 10000,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -243,7 +285,7 @@ func TestRealGateBacktestFailures(t *testing.T) {
 		runner, args := gateAdapterRunner(t, response, "门禁 Agent")
 		report, err := BacktestWithOptions(evaluation.BacktestOptions{
 			CasesDir: cases, Runner: runner, RunnerArgs: args, SkillFile: skill,
-			TimeoutSeconds: 30, Repeats: 1,
+			TimeoutSeconds: 30, Repeats: 1, BudgetTokens: 10000,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -264,7 +306,7 @@ func TestRealGateBacktestFailures(t *testing.T) {
 		runner, args := gateAdapterRunner(t, response, "门禁 Agent")
 		report, err := BacktestWithOptions(evaluation.BacktestOptions{
 			CasesDir: cases, Runner: runner, RunnerArgs: args, SkillFile: skill,
-			TimeoutSeconds: 30, Repeats: 1,
+			TimeoutSeconds: 30, Repeats: 1, BudgetTokens: 10000,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -277,7 +319,7 @@ func TestRealGateBacktestFailures(t *testing.T) {
 	})
 
 	t.Run("missing existing high is recorded", func(t *testing.T) {
-		installTestHarnessSkills(t, "expert-reviewer", "harness-quality")
+		installTestHarnessSkills(t, "expert-reviewer", "harness-quality", "arch-review")
 		useCaseToolPath(t)
 		_, file, _, _ := runtime.Caller(0)
 		module := filepath.Join(filepath.Dir(file), "..")
@@ -306,8 +348,8 @@ class T(unittest.TestCase):
 		runner, args := gateAdapterRunner(t, response, "门禁 Agent")
 		report, err := BacktestWithOptions(evaluation.BacktestOptions{
 			CasesDir: cases, Runner: runner, RunnerArgs: args,
-			SkillFile:      filepath.Join(module, ".cursor", "skills", "gate-agent", "SKILL.md"),
-			TimeoutSeconds: 30, Repeats: 1,
+			SkillFile:      filepath.Join(module, "skills", "gate-agent", "SKILL.md"),
+			TimeoutSeconds: 30, Repeats: 1, BudgetTokens: 10000,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -323,6 +365,7 @@ func TestGateModelOutputsAreOfflineOnly(t *testing.T) {
 	cases, _ := gateAdapterCase(t)
 	outputs := filepath.Join(t.TempDir(), "outputs")
 	response := gateAdapterResponse()
+	response["conclusion"].(map[string]any)["harness_calls"] = expertReviewHarness()
 	body, err := json.Marshal(response["conclusion"])
 	if err != nil {
 		t.Fatal(err)
@@ -352,8 +395,10 @@ func TestAgentReviewRunsAdapterAndSubmitsFinalAdmission(t *testing.T) {
 	finding := response["conclusion"].(map[string]any)["findings"].([]any)[0].(map[string]any)
 	finding["line"] = 2
 	runner, args := gateAdapterRunner(t, response, "门禁 Agent 最终准入审查")
+	_, file, _, _ := runtime.Caller(0)
+	skill := filepath.Join(filepath.Dir(file), "..", "skills", "gate-agent", "SKILL.md")
 	result, execution, err := AgentReview(
-		fixture.repo, contracts.String(first, "run_id"), runner, args, "", 30,
+		fixture.repo, contracts.String(first, "run_id"), runner, args, skill, 30,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -364,4 +409,48 @@ func TestAgentReviewRunsAdapterAndSubmitsFinalAdmission(t *testing.T) {
 		contracts.String(model, "name") != "gate-adapter" {
 		t.Fatalf("最终 Agent 审查没有提交到原准入运行：execution=%+v result=%v", execution, result)
 	}
+	topCost, _ := contracts.Object(result["cost"])
+	if amount, ok := contracts.Float(topCost["amount"]); !ok || amount != 0 {
+		t.Fatalf("Runner 未提供的美元成本必须保持为 0：%v", result["cost"])
+	}
+	if contracts.String(topCost, "source") != evaluation.TrustedRunnerTelemetrySource ||
+		contracts.Bool(topCost, "known") {
+		t.Fatalf("顶层成本必须标记为未知 Runner 遥测：%v", result["cost"])
+	}
+	if len(contracts.Objects(result["harness_calls"])) != 2 {
+		t.Fatalf("最终审查应记录平台主 Harness 与独立 Advisor：%v", result["harness_calls"])
+	}
+}
+
+func TestRecordedReviewRemainsExplicitCompatibilityPath(t *testing.T) {
+	t.Run("strict review requires platform ledger", func(t *testing.T) {
+		fixture := newGateFixture(t)
+		fixture.goodChange()
+		first := fixture.admission("")
+		review := cleanReview(nil)
+		final, err := SubmitReview(contracts.String(first, "run_id"), review, fixture.repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if contracts.String(final, "status") != "PARTIAL" ||
+			!strings.Contains(contracts.String(final, "reason"), "平台 Harness 执行账本") {
+			t.Fatalf("正式提交不应接受缺少平台账本的自报 Harness：%v", final)
+		}
+	})
+
+	t.Run("compatibility path accepts recorded review without ledger", func(t *testing.T) {
+		fixture := newGateFixture(t)
+		fixture.goodChange()
+		first := fixture.admission("")
+		review := cleanReview(nil)
+		final, err := SubmitReviewRecorded(
+			contracts.String(first, "run_id"), review, fixture.repo,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if contracts.String(final, "status") != "PASS" {
+			t.Fatalf("显式兼容入口应接受记录式审查：%v", final)
+		}
+	})
 }

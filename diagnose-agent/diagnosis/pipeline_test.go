@@ -12,6 +12,7 @@ import (
 	"tayamaagent.local/diagnose-agent/internal/testutil"
 	contracts "tayamaagent.local/platform/contracts"
 	evaluation "tayamaagent.local/platform/evaluation"
+	"tayamaagent.local/platform/harness"
 	agentruntime "tayamaagent.local/platform/runtime"
 )
 
@@ -67,7 +68,7 @@ func testCommand(t *testing.T) string {
 func installTestHarnessSkills(t *testing.T, names ...string) {
 	t.Helper()
 	root := t.TempDir()
-	t.Setenv("CURSOR_HOME", root)
+	t.Setenv("TAYAMA_SKILL_HOME", root)
 	for _, name := range names {
 		path := filepath.Join(root, "skills", name, "SKILL.md")
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -81,7 +82,7 @@ func installTestHarnessSkills(t *testing.T, names ...string) {
 
 func testHarnessVersion(t *testing.T, name string) string {
 	t.Helper()
-	path := filepath.Join(os.Getenv("CURSOR_HOME"), "skills", name, "SKILL.md")
+	path := filepath.Join(os.Getenv("TAYAMA_SKILL_HOME"), "skills", name, "SKILL.md")
 	digest, err := contracts.FileSHA256(path)
 	if err != nil {
 		t.Fatalf("read test Harness Skill %s: %v", name, err)
@@ -197,10 +198,16 @@ func TestDiagnoseAcceptance(t *testing.T) {
 		}
 		start := make(chan struct{})
 		results := make(chan submitResult, 2)
-		for _, input := range []map[string]any{
+		inputs := []map[string]any{
 			analysis(t, run, "confirmed"),
 			analysis(t, run, "confirmed"),
-		} {
+		}
+		for _, input := range inputs {
+			prepareDiagnosisPrimaryHarness(
+				t, repo, contracts.String(run, "run_id"), input,
+			)
+		}
+		for _, input := range inputs {
 			input := input
 			go func() {
 				<-start
@@ -249,7 +256,7 @@ func TestDiagnoseAcceptance(t *testing.T) {
 		repo, _ := setupRepo(t)
 		command := testutil.Python(t) + ` -c "print(1)"`
 		run := startRun(t, repo, command, "", nil, 300)
-		final, err := Submit(contracts.String(run, "run_id"), analysis(t, run, "confirmed"), "", repo)
+		final, err := submitDiagnosis(t, repo, run, analysis(t, run, "confirmed"), "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -263,7 +270,7 @@ func TestDiagnoseAcceptance(t *testing.T) {
 		repo, patch := setupRepo(t)
 		command := testCommand(t)
 		run := startRun(t, repo, command, "", nil, 300)
-		final, err := Submit(contracts.String(run, "run_id"), analysis(t, run, "confirmed"), patch, repo)
+		final, err := submitDiagnosis(t, repo, run, analysis(t, run, "confirmed"), patch)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -335,7 +342,7 @@ func TestDiagnoseAcceptance(t *testing.T) {
 		patch := testutil.Write(t, t.TempDir(), "incomplete.diff",
 			strings.Replace(fixPatch, "/ 100", "/ 10", 1))
 		run := startRun(t, repo, testCommand(t), "", nil, 300)
-		if _, err := Submit(contracts.String(run, "run_id"), analysis(t, run, "confirmed"), patch, repo); err != nil {
+		if _, err := submitDiagnosis(t, repo, run, analysis(t, run, "confirmed"), patch); err != nil {
 			t.Fatal(err)
 		}
 		result, err := ResolvePatch(contracts.String(run, "run_id"), "apply", repo)
@@ -360,7 +367,7 @@ func TestDiagnoseAcceptance(t *testing.T) {
 	t.Run("trace links rule and model", func(t *testing.T) {
 		repo, _ := setupRepo(t)
 		run := startRun(t, repo, testCommand(t), "", nil, 300)
-		if _, err := Submit(contracts.String(run, "run_id"), analysis(t, run, "confirmed"), "", repo); err != nil {
+		if _, err := submitDiagnosis(t, repo, run, analysis(t, run, "confirmed"), ""); err != nil {
 			t.Fatal(err)
 		}
 		steps := readTrace(t, repo, run)
@@ -392,7 +399,7 @@ func TestDiagnoseRulesAndValidation(t *testing.T) {
 	t.Run("reject patch", func(t *testing.T) {
 		repo, patch := setupRepo(t)
 		run := startRun(t, repo, testCommand(t), "", nil, 300)
-		if _, err := Submit(contracts.String(run, "run_id"), analysis(t, run, "confirmed"), patch, repo); err != nil {
+		if _, err := submitDiagnosis(t, repo, run, analysis(t, run, "confirmed"), patch); err != nil {
 			t.Fatal(err)
 		}
 		final, err := ResolvePatch(contracts.String(run, "run_id"), "reject", repo)
@@ -435,7 +442,7 @@ func TestDiagnoseRulesAndValidation(t *testing.T) {
 				t.Fatal(err)
 			}
 			change(candidate)
-			final, err := Submit(contracts.String(run, "run_id"), candidate, "", repo)
+			final, err := submitDiagnosis(t, repo, run, candidate, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -443,7 +450,7 @@ func TestDiagnoseRulesAndValidation(t *testing.T) {
 				t.Fatalf("第 %d 个不完整结论应为 PARTIAL：%v", index+1, final)
 			}
 		}
-		final, err := Submit(contracts.String(run, "run_id"), good, "", repo)
+		final, err := submitDiagnosis(t, repo, run, good, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -484,7 +491,7 @@ func TestDiagnoseRulesAndValidation(t *testing.T) {
 					item["verdict"] = "rejected"
 				}
 			}
-			final, err := Submit(contracts.String(run, "run_id"), data, "", repo)
+			final, err := submitDiagnosis(t, repo, run, data, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -502,7 +509,7 @@ func TestDiagnoseRulesAndValidation(t *testing.T) {
 			t.Fatal(err)
 		}
 		run := startRun(t, repo, testCommand(t), "", nil, 300)
-		final, err := Submit(contracts.String(run, "run_id"), analysis(t, run, "confirmed"), patch, repo)
+		final, err := submitDiagnosis(t, repo, run, analysis(t, run, "confirmed"), patch)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -525,7 +532,7 @@ func TestDiagnoseRulesAndValidation(t *testing.T) {
 		data := analysis(t, run, "confirmed")
 		data["root_cause"].(map[string]any)["evidence_refs"] = []any{"evidence/log-1.txt"}
 		data["suggestion"].(map[string]any)["verify_command"] = testCommand(t)
-		final, err := Submit(contracts.String(run, "run_id"), data, "", repo)
+		final, err := submitDiagnosis(t, repo, run, data, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -582,7 +589,7 @@ func TestDiagnoseRulesAndValidation(t *testing.T) {
 			}
 		}
 		data["harness_calls"] = kept
-		missing, err := Submit(contracts.String(timeout, "run_id"), data, "", repo)
+		missing, err := submitDiagnosis(t, repo, timeout, data, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -706,8 +713,8 @@ func TestDiagnoseCases(t *testing.T) {
 		t.Fatalf("固定结论不能算真实 Agent 质量回测：%+v", report)
 	}
 	if report.Advisor == nil || report.Advisor.ObservedRuns < 1 ||
-		report.Advisor.CompletedRuns < 1 {
-		t.Fatalf("诊断 Case 回测未保留 Advisor 统计：%+v", report.Advisor)
+		report.Advisor.PendingRuns < 1 || report.Advisor.CompletedRuns != 0 {
+		t.Fatalf("离线自报 Advisor 不能冒充平台完成：%+v", report.Advisor)
 	}
 }
 
@@ -727,11 +734,151 @@ func addDiagnosisAdvisor(t *testing.T, data map[string]any, outcome string) {
 	data["harness_calls"] = append(calls, call)
 }
 
+func recordDiagnosisAdvisor(
+	t *testing.T,
+	repo string,
+	run map[string]any,
+	data map[string]any,
+	outcome string,
+) {
+	t.Helper()
+	record, err := agentruntime.OpenRun(repo, contracts.String(run, "run_id"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := contracts.Objects(data["harness_calls"])
+	for index, call := range calls {
+		if contracts.String(call, "role") != "advisor" {
+			continue
+		}
+		ledger := harness.AdvisorExecutionRecord{
+			PlatformGenerated: true, Role: "advisor",
+			Name: contracts.String(call, "name"), Version: contracts.String(call, "version"),
+			Trigger: contracts.String(call, "trigger"), Outcome: outcome,
+			DurationMS: int64(contracts.IntValue(call["duration_ms"])),
+			ErrorText:  contracts.String(call, "error"), Adapter: "diagnose-test-tool",
+		}
+		if outcome == "ok" {
+			if err := record.WriteJSONFile(
+				"evidence/advisor/response.json",
+				map[string]any{"conclusion": map[string]any{"summary": "second opinion"}},
+			); err != nil {
+				t.Fatal(err)
+			}
+			digest, err := contracts.FileSHA256(
+				filepath.Join(record.Evidence, "advisor", "response.json"),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ledger.ResponseRef = evaluation.AdvisorArtifactRef("response.json")
+			ledger.ResponseSHA256 = digest
+			ledger.Model = map[string]any{
+				"provider": "test", "name": "advisor", "version": "1",
+				"parameters": map[string]any{},
+			}
+			ledger.Cost = map[string]any{
+				"amount": 0.1, "currency": "USD", "known": true,
+			}
+		}
+		if err := harness.SavePlatformAdvisor(record, ledger); err != nil {
+			t.Fatal(err)
+		}
+		calls[index] = ledger.Call(contracts.String(call, "artifact"))
+	}
+	data["harness_calls"] = calls
+}
+
+func prepareDiagnosisPrimaryHarness(
+	t *testing.T,
+	repo, runID string,
+	data map[string]any,
+) {
+	t.Helper()
+	calls := contracts.Objects(data["harness_calls"])
+	if len(calls) == 0 {
+		return
+	}
+	record, err := agentruntime.OpenRun(repo, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger := harness.PlatformHarnessLedger{
+		SchemaVersion: 1,
+		Calls:         []harness.PlatformHarnessExecutionRecord{},
+	}
+	for _, call := range calls {
+		if contracts.String(call, "role") == "advisor" {
+			continue
+		}
+		name := contracts.String(call, "name")
+		entry := harness.PlatformHarnessExecutionRecord{
+			PlatformGenerated: true, Role: "primary", Name: name,
+			Version: contracts.String(call, "version"), Outcome: "ok",
+			DurationMS: 10, Adapter: "diagnose-test-tool",
+			Artifact: contracts.String(call, "artifact"),
+		}
+		if entry.Version == "" {
+			entry.Version = testHarnessVersion(t, name)
+		}
+		ref := evaluation.HarnessArtifactRef(name, "response.json")
+		if err := record.WriteJSONFile(ref, map[string]any{
+			"conclusion": map[string]any{"artifact": entry.Artifact},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		digest, err := contracts.FileSHA256(
+			filepath.Join(record.Path, filepath.FromSlash(ref)),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry.ResponseRef = ref
+		entry.ResponseSHA256 = digest
+		entry.Model = map[string]any{
+			"provider": "test", "name": "diagnose-primary-harness", "version": "1",
+			"parameters": map[string]any{},
+		}
+		entry.Cost = map[string]any{"amount": 0.01, "currency": "USD", "known": true}
+		ledger.Calls = append(ledger.Calls, entry)
+	}
+	if len(ledger.Calls) == 0 {
+		return
+	}
+	if err := harness.SavePlatformHarness(record, &ledger); err != nil {
+		t.Fatal(err)
+	}
+	recorded := make([]any, 0, len(calls))
+	index := 0
+	for _, call := range calls {
+		if contracts.String(call, "role") == "advisor" {
+			recorded = append(recorded, call)
+			continue
+		}
+		recorded = append(recorded, ledger.Calls[index].Call())
+		index++
+	}
+	data["harness_calls"] = recorded
+}
+
+func submitDiagnosis(
+	t *testing.T,
+	repo string,
+	run map[string]any,
+	data map[string]any,
+	patch string,
+) (map[string]any, error) {
+	t.Helper()
+	runID := contracts.String(run, "run_id")
+	prepareDiagnosisPrimaryHarness(t, repo, runID, data)
+	return Submit(runID, data, patch, repo)
+}
+
 func TestRootCauseAdvisorIsOptionalAndNeverUpgradesConfidence(t *testing.T) {
 	t.Run("likely records pending second opinion without changing verdict", func(t *testing.T) {
 		repo, _ := setupRepo(t)
 		run := startRun(t, repo, testCommand(t), "", nil, 300)
-		final, err := Submit(contracts.String(run, "run_id"), analysis(t, run, "likely"), "", repo)
+		final, err := submitDiagnosis(t, repo, run, analysis(t, run, "likely"), "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -748,7 +895,8 @@ func TestRootCauseAdvisorIsOptionalAndNeverUpgradesConfidence(t *testing.T) {
 		run := startRun(t, repo, testCommand(t), "", nil, 300)
 		data := analysis(t, run, "likely")
 		addDiagnosisAdvisor(t, data, "ok")
-		final, err := Submit(contracts.String(run, "run_id"), data, "", repo)
+		recordDiagnosisAdvisor(t, repo, run, data, "ok")
+		final, err := submitDiagnosis(t, repo, run, data, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -767,7 +915,8 @@ func TestRootCauseAdvisorIsOptionalAndNeverUpgradesConfidence(t *testing.T) {
 		run := startRun(t, repo, testCommand(t), "", nil, 300)
 		data := analysis(t, run, "likely")
 		addDiagnosisAdvisor(t, data, "timeout")
-		final, err := Submit(contracts.String(run, "run_id"), data, "", repo)
+		recordDiagnosisAdvisor(t, repo, run, data, "timeout")
+		final, err := submitDiagnosis(t, repo, run, data, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -792,7 +941,7 @@ func TestRootCauseAdvisorIsOptionalAndNeverUpgradesConfidence(t *testing.T) {
 			"summary":       "失败日志与源码定位给出不同结论",
 			"evidence_refs": []any{evidence[0], evidence[1]},
 		}}
-		final, err := Submit(contracts.String(run, "run_id"), data, "", repo)
+		final, err := submitDiagnosis(t, repo, run, data, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -806,7 +955,7 @@ func TestRootCauseAdvisorIsOptionalAndNeverUpgradesConfidence(t *testing.T) {
 	t.Run("confirmed without conflict does not trigger advisor", func(t *testing.T) {
 		repo, _ := setupRepo(t)
 		run := startRun(t, repo, testCommand(t), "", nil, 300)
-		final, err := Submit(contracts.String(run, "run_id"), analysis(t, run, "confirmed"), "", repo)
+		final, err := submitDiagnosis(t, repo, run, analysis(t, run, "confirmed"), "")
 		if err != nil {
 			t.Fatal(err)
 		}

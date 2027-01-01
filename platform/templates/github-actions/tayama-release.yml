@@ -11,6 +11,10 @@ on:
         description: Exact Gate admission run ID
         required: true
         type: string
+      admission_actions_run_id:
+        description: Original GitHub Actions admission run ID bound in the final review result
+        required: true
+        type: string
       evidence_run_id:
         description: GitHub Actions run that owns the final review artifact
         required: true
@@ -78,6 +82,124 @@ jobs:
           }
           test "$(git rev-parse HEAD)" = "$COMMIT_SHA"
 
+      - name: Validate signer identity
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNOFF_BY: ${{ inputs.signoff_by }}
+          ALLOWED_SIGNOFF_USERS: ${{ vars.TAYAMA_RELEASE_SIGNOFF_USERS }}
+        run: |
+          set -euo pipefail
+          test -n "$SIGNOFF_BY"
+          test -n "$ALLOWED_SIGNOFF_USERS"
+          signer="$(printf '%s' "$SIGNOFF_BY" | tr '[:upper:]' '[:lower:]')"
+          printf '%s\n' "$ALLOWED_SIGNOFF_USERS" |
+            tr ',;' '  ' |
+            awk -v signer="$signer" '{
+              for (field = 1; field <= NF; field++) {
+                if (tolower($field) == signer) {
+                  found = 1
+                }
+              }
+            } END { exit !found }'
+          approvals="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals")"
+          jq -e \
+            --arg signer "$signer" \
+            '
+              any(.[];
+                .state == "approved" and
+                ((.user.login // "") | ascii_downcase) == $signer and
+                any(.environments[]?; (.name // "") == "tayama-release")
+              )
+            ' <<<"$approvals" >/dev/null
+
+      - name: Validate protected evidence sources
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+          ADMISSION_RUN_ID: ${{ inputs.admission_run_id }}
+          ADMISSION_ACTIONS_RUN_ID: ${{ inputs.admission_actions_run_id }}
+          EVIDENCE_RUN_ID: ${{ inputs.evidence_run_id }}
+          EVIDENCE_ARTIFACT: ${{ inputs.evidence_artifact }}
+          RELEASE_DRAFT_RUN_ID: ${{ inputs.release_draft_run_id }}
+          RELEASE_DRAFT_ARTIFACT: ${{ inputs.release_draft_artifact }}
+          RELEASE_DRAFT_PATH_INPUT: ${{ inputs.release_draft_path }}
+        run: |
+          set -euo pipefail
+          test "$RELEASE_DRAFT_PATH_INPUT" = "release-draft.json"
+          [[ "$ADMISSION_RUN_ID" =~ ^[0-9]{8}-[0-9]{6}-gate-[0-9]{2}$ ]]
+          [[ "$ADMISSION_ACTIONS_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          [[ "$EVIDENCE_RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$RELEASE_DRAFT_RUN_ID" =~ ^[0-9]+$ ]]
+
+          admission_run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ADMISSION_ACTIONS_RUN_ID")"
+          admission_attempt="$(jq -er '.run_attempt' <<<"$admission_run")"
+          jq -e \
+            --arg repo "$GITHUB_REPOSITORY" \
+            '
+              .path == ".github/workflows/tayama-ci.yml" and
+              .event == "pull_request_target" and
+              .head_repository.full_name == $repo and
+              .status == "completed" and
+              .conclusion == "success"
+            ' <<<"$admission_run" >/dev/null
+          admission_artifact="tayama-admission-$ADMISSION_ACTIONS_RUN_ID-$admission_attempt"
+          admission_artifacts="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ADMISSION_ACTIONS_RUN_ID/artifacts?per_page=100")"
+          jq -e --arg name "$admission_artifact" \
+            '.artifacts | any(.name == $name and .expired == false and .size_in_bytes > 0)' \
+            <<<"$admission_artifacts" >/dev/null
+
+          review_run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$EVIDENCE_RUN_ID")"
+          review_attempt="$(jq -er '.run_attempt' <<<"$review_run")"
+          jq -e \
+            --arg repo "$GITHUB_REPOSITORY" \
+            '
+              .path == ".github/workflows/tayama-review.yml" and
+              .event == "workflow_run" and
+              .head_repository.full_name == $repo and
+              .status == "completed" and
+              .conclusion == "success"
+            ' <<<"$review_run" >/dev/null
+          target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${EVIDENCE_RUN_ID}"
+          statuses="$(gh api "repos/$GITHUB_REPOSITORY/commits/$COMMIT_SHA/status")"
+          jq -e \
+            --arg context "tayama/gate" \
+            --arg target "$target_url" \
+            '
+              .state == "success" and
+              (.statuses | any(
+                .context == $context and
+                .state == "success" and
+                .target_url == $target
+              ))
+            ' <<<"$statuses" >/dev/null
+          test "$EVIDENCE_ARTIFACT" = "tayama-review-$EVIDENCE_RUN_ID-$review_attempt"
+          review_artifacts="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$EVIDENCE_RUN_ID/artifacts?per_page=100")"
+          jq -e --arg name "$EVIDENCE_ARTIFACT" \
+            '.artifacts | any(.name == $name and .expired == false and .size_in_bytes > 0)' \
+            <<<"$review_artifacts" >/dev/null
+
+          draft_run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RELEASE_DRAFT_RUN_ID")"
+          draft_attempt="$(jq -er '.run_attempt' <<<"$draft_run")"
+          jq -e \
+            --arg repo "$GITHUB_REPOSITORY" \
+            '
+              .path == ".github/workflows/tayama-quality.yml" and
+              .event == "workflow_dispatch" and
+              .head_repository.full_name == $repo and
+              .status == "completed" and
+              .conclusion == "success"
+            ' <<<"$draft_run" >/dev/null
+          draft_artifacts="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RELEASE_DRAFT_RUN_ID/artifacts?per_page=100")"
+          jq -e --arg name "$RELEASE_DRAFT_ARTIFACT" \
+            '.artifacts | any(.name == $name and .expired == false and .size_in_bytes > 0)' \
+            <<<"$draft_artifacts" >/dev/null
+          {
+            echo "EVIDENCE_RUN_ATTEMPT=$review_attempt"
+            echo "RELEASE_DRAFT_RUN_ATTEMPT=$draft_attempt"
+          } >> "$GITHUB_ENV"
+
       - name: Download final review evidence
         uses: actions/download-artifact@v4
         with:
@@ -94,51 +216,513 @@ jobs:
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/tayama-release-draft
 
-      - name: Ensure Harness staging directory is absent
-        if: ${{ vars.TAYAMA_HARNESS_REPOSITORY != '' && vars.TAYAMA_HARNESS_QUALITY_SKILL_PATH != '' }}
+      - name: Require fixed Harness source
         shell: bash
-        run: test ! -e "$GITHUB_WORKSPACE/.tayama-harness"
+        env:
+          TAYAMA_HARNESS_REPOSITORY: ${{ vars.TAYAMA_HARNESS_REPOSITORY }}
+          TAYAMA_HARNESS_REF: ${{ vars.TAYAMA_HARNESS_REF }}
+          TAYAMA_HARNESS_SKILL_ROOT: ${{ vars.TAYAMA_HARNESS_SKILL_ROOT }}
+        run: |
+          set -euo pipefail
+          [[ "$TAYAMA_HARNESS_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
+          [[ "$TAYAMA_HARNESS_REF" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$TAYAMA_HARNESS_SKILL_ROOT" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]]
+          case "/$TAYAMA_HARNESS_SKILL_ROOT/" in
+            */../*|*/./*|*//*) echo "::error::TAYAMA_HARNESS_SKILL_ROOT must be a normalized relative path"; exit 1 ;;
+          esac
+          test ! -e "$GITHUB_WORKSPACE/.tayama-harness"
 
       - name: Check out Harness quality Skill
-        if: ${{ vars.TAYAMA_HARNESS_REPOSITORY != '' && vars.TAYAMA_HARNESS_QUALITY_SKILL_PATH != '' }}
         uses: actions/checkout@v4
         with:
           repository: ${{ vars.TAYAMA_HARNESS_REPOSITORY }}
           ref: ${{ vars.TAYAMA_HARNESS_REF }}
           path: .tayama-harness
-          sparse-checkout: ${{ vars.TAYAMA_HARNESS_QUALITY_SKILL_PATH }}
+          sparse-checkout: ${{ vars.TAYAMA_HARNESS_SKILL_ROOT }}/harness-quality
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
       - name: Stage Harness quality Skill outside the repository
-        if: ${{ vars.TAYAMA_HARNESS_REPOSITORY != '' && vars.TAYAMA_HARNESS_QUALITY_SKILL_PATH != '' }}
         shell: bash
         env:
-          TAYAMA_HARNESS_QUALITY_SKILL_PATH: ${{ vars.TAYAMA_HARNESS_QUALITY_SKILL_PATH }}
+          TAYAMA_HARNESS_SKILL_ROOT: ${{ vars.TAYAMA_HARNESS_SKILL_ROOT }}
         run: |
-          source="$GITHUB_WORKSPACE/.tayama-harness/$TAYAMA_HARNESS_QUALITY_SKILL_PATH"
-          target="$RUNNER_TEMP/tayama-quality-home/skills/harness-quality/SKILL.md"
-          test -f "$source"
+          set -euo pipefail
+          checkout_root="$GITHUB_WORKSPACE/.tayama-harness"
+          cleanup() {
+            rm -rf -- "$checkout_root"
+          }
+          trap cleanup EXIT
+          test -d "$checkout_root"
+          test ! -L "$checkout_root"
+          test "$(realpath -e "$checkout_root")" = "$(realpath -e "$GITHUB_WORKSPACE")/.tayama-harness"
+          source="$checkout_root/$TAYAMA_HARNESS_SKILL_ROOT/harness-quality"
+          target="$RUNNER_TEMP/tayama-agent-home/skills/harness-quality"
+          test -d "$source"
+          test ! -L "$source"
+          test "$(realpath -e "$source")" = "$(realpath -e "$checkout_root")/$TAYAMA_HARNESS_SKILL_ROOT/harness-quality"
+          test -f "$source/SKILL.md"
+          test ! -L "$source/SKILL.md"
+          test ! -e "$target"
+          unexpected="$(find "$source" -mindepth 1 \( -type l -o ! -type d ! -type f \) -print -quit)"
+          test -z "$unexpected"
           mkdir -p "$(dirname "$target")"
-          cp "$source" "$target"
-          rm -rf "$GITHUB_WORKSPACE/.tayama-harness"
+          cp -a -- "$source" "$target"
+          unexpected="$(find "$target" -mindepth 1 \( -type l -o ! -type d ! -type f \) -print -quit)"
+          test -z "$unexpected"
+          test -f "$target/SKILL.md"
+          test ! -L "$target/SKILL.md"
 
-      - name: Require Harness quality Skill
-        if: ${{ vars.TAYAMA_HARNESS_REPOSITORY == '' || vars.TAYAMA_HARNESS_QUALITY_SKILL_PATH == '' }}
-        shell: bash
-        run: |
-          echo "::error::Set TAYAMA_HARNESS_REPOSITORY and TAYAMA_HARNESS_QUALITY_SKILL_PATH before releasing."
-          exit 1
+      - name: Validate bound release evidence
+        uses: actions/github-script@v7
+        env:
+          REVIEW_RESULT_PATH: ${{ github.workspace }}/runs/${{ inputs.admission_run_id }}/result.json
+          REVIEW_RUN_ROOT: ${{ github.workspace }}/runs/${{ inputs.admission_run_id }}
+          RELEASE_DRAFT_PATH: ${{ runner.temp }}/tayama-release-draft/release-draft.json
+          QUALITY_EVIDENCE_PATH: ${{ runner.temp }}/tayama-release-draft/quality-evidence.json
+          QUALITY_RESPONSE_PATH: ${{ runner.temp }}/tayama-release-draft/quality-response.json
+          RUNNER_TELEMETRY_PATH: ${{ runner.temp }}/tayama-release-draft/runner-telemetry.json
+          TRUSTED_SKILL_PATH: ${{ runner.temp }}/tayama-agent-home/skills/harness-quality/SKILL.md
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+          ADMISSION_RUN_ID: ${{ inputs.admission_run_id }}
+          ADMISSION_ACTIONS_RUN_ID: ${{ inputs.admission_actions_run_id }}
+          EVIDENCE_RUN_ID: ${{ inputs.evidence_run_id }}
+          EVIDENCE_RUN_ATTEMPT: ${{ env.EVIDENCE_RUN_ATTEMPT }}
+          EVIDENCE_ARTIFACT: ${{ inputs.evidence_artifact }}
+        with:
+          script: |
+            const assert = require("node:assert/strict");
+            const crypto = require("crypto");
+            const fs = require("fs");
+            const path = require("path");
+
+            function regularFile(filePath, label, maxBytes, allowEmpty = false) {
+              let info;
+              try {
+                info = fs.lstatSync(filePath);
+              } catch (error) {
+                throw new Error(`${label} is missing: ${error.message}`);
+              }
+              if (info.isSymbolicLink() || !info.isFile()) {
+                throw new Error(`${label} must be a regular file`);
+              }
+              if ((!allowEmpty && info.size === 0) || info.size > maxBytes) {
+                throw new Error(`${label} size is outside the allowed range`);
+              }
+              return info;
+            }
+
+            function fileBytes(filePath, label, maxBytes, allowEmpty = false) {
+              regularFile(filePath, label, maxBytes, allowEmpty);
+              return fs.readFileSync(filePath);
+            }
+
+            function fileSHA256(filePath, label, maxBytes, allowEmpty = false) {
+              return crypto.createHash("sha256")
+                .update(fileBytes(filePath, label, maxBytes, allowEmpty))
+                .digest("hex");
+            }
+
+            function readObject(filePath, label, maxBytes) {
+              const body = fileBytes(filePath, label, maxBytes);
+              let value;
+              try {
+                value = JSON.parse(body.toString("utf8"));
+              } catch (error) {
+                throw new Error(`${label} is not valid JSON: ${error.message}`);
+              }
+              if (!value || Array.isArray(value) || typeof value !== "object") {
+                throw new Error(`${label} must be a JSON object`);
+              }
+              return value;
+            }
+
+            function hasExactKeys(value, expected) {
+              if (!value || Array.isArray(value) || typeof value !== "object") {
+                return false;
+              }
+              const actual = Object.keys(value).sort();
+              const wanted = [...expected].sort();
+              return actual.length === wanted.length &&
+                actual.every((key, index) => key === wanted[index]);
+            }
+
+            function nonNegativeInteger(value, label) {
+              if (!Number.isSafeInteger(value) || value < 0) {
+                throw new Error(`${label} must be a non-negative integer`);
+              }
+              return value;
+            }
+
+            function positiveInteger(value, label) {
+              nonNegativeInteger(value, label);
+              if (value === 0) {
+                throw new Error(`${label} must be positive`);
+              }
+              return value;
+            }
+
+            function validateUsage(usage, label) {
+              if (!usage || Array.isArray(usage) || typeof usage !== "object") {
+                throw new Error(`${label} must be an object`);
+              }
+              for (const key of [
+                "input_tokens",
+                "output_tokens",
+                "cache_read_tokens",
+                "cache_write_tokens",
+                "reasoning_tokens",
+                "total_tokens",
+                "tool_calls",
+              ]) {
+                nonNegativeInteger(usage[key], `${label}.${key}`);
+              }
+              positiveInteger(usage.total_tokens, `${label}.total_tokens`);
+              if (usage.input_tokens + usage.output_tokens === 0) {
+                throw new Error(`${label} must report positive request tokens`);
+              }
+            }
+
+            function validateEvidenceRefs(root, refs) {
+              if (!Array.isArray(refs) || refs.length === 0 ||
+                  refs.some((item) => typeof item !== "string" || item.trim() === "")) {
+                throw new Error("quality evidence_refs must be a non-empty string array");
+              }
+              const rootAbsolute = path.resolve(root);
+              let sawDiff = false;
+              for (const reference of refs) {
+                if (reference.includes("\\") || reference.includes("\0") ||
+                    path.isAbsolute(reference)) {
+                  throw new Error(`quality evidence reference is not normalized: ${reference}`);
+                }
+                let clean = reference;
+                const hashIndex = clean.indexOf("#");
+                if (hashIndex >= 0) {
+                  const fragment = clean.slice(hashIndex + 1);
+                  if (!/^L[1-9][0-9]*(-L[1-9][0-9]*)?$/.test(fragment)) {
+                    throw new Error(`quality evidence reference line fragment is invalid: ${reference}`);
+                  }
+                  clean = clean.slice(0, hashIndex);
+                }
+                if (!clean.startsWith("evidence/") ||
+                    path.posix.normalize(clean) !== clean ||
+                    clean === "evidence") {
+                  throw new Error(`quality evidence reference escapes evidence/: ${reference}`);
+                }
+                const segments = clean.split("/");
+                if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
+                  throw new Error(`quality evidence reference has invalid segments: ${reference}`);
+                }
+                let current = rootAbsolute;
+                let info;
+                for (let index = 0; index < segments.length; index += 1) {
+                  current = path.join(current, segments[index]);
+                  info = fs.lstatSync(current);
+                  if (info.isSymbolicLink()) {
+                    throw new Error(`quality evidence reference contains a symbolic link: ${reference}`);
+                  }
+                  if (index < segments.length - 1) {
+                    if (!info.isDirectory()) {
+                      throw new Error(`quality evidence reference parent is not a directory: ${reference}`);
+                    }
+                  } else if (!info.isFile() || info.size === 0) {
+                    throw new Error(`quality evidence reference is not a non-empty regular file: ${reference}`);
+                  }
+                }
+                if (clean === "evidence/diff.patch") {
+                  sawDiff = true;
+                }
+              }
+              if (!sawDiff) {
+                throw new Error("quality evidence_refs must include evidence/diff.patch");
+              }
+            }
+
+            try {
+              const result = readObject(
+                process.env.REVIEW_RESULT_PATH,
+                "final review result",
+                16 * 1024 * 1024,
+              );
+              if (result.run_id !== process.env.ADMISSION_RUN_ID ||
+                  result.mode !== "admission" ||
+                  result.status !== "PASS" ||
+                  result.admission_actions_run_id !== process.env.ADMISSION_ACTIONS_RUN_ID) {
+                throw new Error("final review result does not match the passed admission run");
+              }
+              const scope = result.scope;
+              if (!scope || Array.isArray(scope) || typeof scope !== "object" ||
+                  scope.head !== process.env.COMMIT_SHA ||
+                  typeof scope.fingerprint !== "string" ||
+                  !/^[0-9a-f]{64}$/.test(scope.fingerprint)) {
+                throw new Error("final review result does not bind to the target commit fingerprint");
+              }
+              const finalResultSHA256 = fileSHA256(
+                process.env.REVIEW_RESULT_PATH,
+                "final review result",
+                16 * 1024 * 1024,
+              );
+
+              const draft = readObject(
+                process.env.RELEASE_DRAFT_PATH,
+                "bound release draft",
+                1024 * 1024,
+              );
+              if (!hasExactKeys(draft, [
+                "schema_version",
+                "commit_sha",
+                "admission_run_id",
+                "admission_actions_run_id",
+                "evidence_run_id",
+                "evidence_run_attempt",
+                "evidence_artifact",
+                "harness_calls",
+              ])) {
+                throw new Error("release draft binding fields are incomplete or contain unexpected keys");
+              }
+              if (draft.schema_version !== 1 ||
+                  draft.commit_sha !== process.env.COMMIT_SHA ||
+                  draft.admission_run_id !== process.env.ADMISSION_RUN_ID ||
+                  draft.admission_actions_run_id !== process.env.ADMISSION_ACTIONS_RUN_ID ||
+                  draft.evidence_run_id !== process.env.EVIDENCE_RUN_ID ||
+                  draft.evidence_run_attempt !== Number(process.env.EVIDENCE_RUN_ATTEMPT) ||
+                  draft.evidence_artifact !== process.env.EVIDENCE_ARTIFACT) {
+                throw new Error("release draft does not bind to the validated review commit, run, and artifact");
+              }
+              if (!Array.isArray(draft.harness_calls) || draft.harness_calls.length !== 1) {
+                throw new Error("release draft must contain exactly one harness-quality call");
+              }
+              const call = draft.harness_calls[0];
+              if (!hasExactKeys(call, ["artifact", "name", "version"]) ||
+                  call.name !== "harness-quality") {
+                throw new Error("harness-quality call fields are invalid");
+              }
+              regularFile(process.env.TRUSTED_SKILL_PATH, "trusted harness-quality Skill", 1024 * 1024);
+              const digest = crypto.createHash("sha256")
+                .update(fs.readFileSync(process.env.TRUSTED_SKILL_PATH))
+                .digest("hex");
+              if (call.version !== `sha256:${digest}`) {
+                throw new Error("harness-quality version does not match the trusted Skill");
+              }
+              const rawArtifact = typeof call.artifact === "string" ? call.artifact : "";
+              const artifact = rawArtifact.trim();
+              if (Buffer.byteLength(rawArtifact, "utf8") > 64 * 1024) {
+                throw new Error("harness-quality artifact exceeds 64 KiB");
+              }
+              const realChecks = artifact.indexOf("## 真实检查");
+              const signoff = artifact.indexOf("## 人工签字");
+              if (realChecks !== 0 || signoff <= realChecks ||
+                  artifact.slice(realChecks + "## 真实检查".length, signoff).trim() === "" ||
+                  artifact.slice(signoff + "## 人工签字".length).trim() === "") {
+                throw new Error("harness-quality artifact lacks ordered, non-empty 真实检查 and 人工签字 sections");
+              }
+
+              const qualityEvidence = readObject(
+                process.env.QUALITY_EVIDENCE_PATH,
+                "platform quality evidence",
+                1024 * 1024,
+              );
+              const qualityEvidenceKeys = (telemetryDigestField) => [
+                "schema_version",
+                "platform_generated",
+                "commit_sha",
+                "admission_run_id",
+                "admission_actions_run_id",
+                "evidence_run_id",
+                "evidence_run_attempt",
+                "evidence_artifact",
+                "outcome",
+                "skill_name",
+                "skill_version",
+                "runner",
+                "duration_ms",
+                "model",
+                "cost",
+                "usage_total_tokens",
+                "response_sha256",
+                telemetryDigestField,
+                "final_result_sha256",
+                "evidence_refs",
+              ];
+              if (!hasExactKeys(qualityEvidence, qualityEvidenceKeys("runner_telemetry_sha256"))) {
+                throw new Error("platform quality evidence fields are incomplete or contain unexpected keys");
+              }
+              if (qualityEvidence.schema_version !== 1 ||
+                  qualityEvidence.platform_generated !== true ||
+                  qualityEvidence.commit_sha !== process.env.COMMIT_SHA ||
+                  qualityEvidence.admission_run_id !== process.env.ADMISSION_RUN_ID ||
+                  qualityEvidence.admission_actions_run_id !== process.env.ADMISSION_ACTIONS_RUN_ID ||
+                  qualityEvidence.evidence_run_id !== process.env.EVIDENCE_RUN_ID ||
+                  qualityEvidence.evidence_run_attempt !== Number(process.env.EVIDENCE_RUN_ATTEMPT) ||
+                  qualityEvidence.evidence_artifact !== process.env.EVIDENCE_ARTIFACT ||
+                  qualityEvidence.outcome !== "PASS" ||
+                  qualityEvidence.skill_name !== "harness-quality" ||
+                  qualityEvidence.skill_version !== `sha256:${digest}`) {
+                throw new Error("platform quality evidence does not match the validated run binding");
+              }
+              if (typeof qualityEvidence.runner !== "string" ||
+                  qualityEvidence.runner.trim() === "" ||
+                  /[\r\n\0]/.test(qualityEvidence.runner)) {
+                throw new Error("platform quality runner identity is invalid");
+              }
+              nonNegativeInteger(qualityEvidence.duration_ms, "quality duration_ms");
+              positiveInteger(qualityEvidence.usage_total_tokens, "quality usage_total_tokens");
+
+              const qualityResponse = readObject(
+                process.env.QUALITY_RESPONSE_PATH,
+                "normalized quality response",
+                8 * 1024 * 1024,
+              );
+              if (!hasExactKeys(qualityResponse, ["conclusion", "evidence_refs", "model", "cost"])) {
+                throw new Error("normalized quality response fields are incomplete");
+              }
+              if (!hasExactKeys(qualityResponse.conclusion, ["harness_calls"]) ||
+                  !Array.isArray(qualityResponse.conclusion.harness_calls) ||
+                  qualityResponse.conclusion.harness_calls.length !== 1) {
+                throw new Error("normalized quality response must contain exactly one harness-quality call");
+              }
+              assert.deepEqual(
+                qualityResponse.conclusion.harness_calls[0],
+                call,
+                "release draft harness call differs from the platform-normalized response",
+              );
+              if (!hasExactKeys(qualityResponse.model, ["provider", "name", "version", "parameters"]) ||
+                  !hasExactKeys(qualityResponse.cost, ["amount", "currency", "known", "source", "usage"])) {
+                throw new Error("normalized quality response model or cost fields are incomplete");
+              }
+              assert.deepEqual(
+                qualityEvidence.model,
+                qualityResponse.model,
+                "platform evidence model differs from the normalized response",
+              );
+              assert.deepEqual(
+                qualityEvidence.cost,
+                qualityResponse.cost,
+                "platform evidence cost differs from the normalized response",
+              );
+              assert.deepEqual(
+                qualityEvidence.evidence_refs,
+                qualityResponse.evidence_refs,
+                "platform evidence refs differ from the normalized response",
+              );
+              validateEvidenceRefs(process.env.REVIEW_RUN_ROOT, qualityEvidence.evidence_refs);
+
+              const model = qualityEvidence.model;
+              const trustedSources = new Set(["tayama-runner/v1"]);
+              const telemetrySource = model.parameters.telemetry_source;
+              if (typeof model.provider !== "string" || model.provider.trim() === "" ||
+                  typeof model.name !== "string" || model.name.trim() === "" ||
+                  typeof model.version !== "string" || model.version.trim() === "" ||
+                  !model.parameters || Array.isArray(model.parameters) ||
+                  typeof model.parameters !== "object" ||
+                  !trustedSources.has(telemetrySource)) {
+                throw new Error("quality model identity is not backed by trusted Runner telemetry");
+              }
+              const cost = qualityEvidence.cost;
+              if (cost.source !== telemetrySource ||
+                  typeof cost.currency !== "string" ||
+                  !/^[A-Z]{3}$/.test(cost.currency) ||
+                  typeof cost.known !== "boolean" ||
+                  typeof cost.amount !== "number" || !Number.isFinite(cost.amount) ||
+                  cost.amount < 0 ||
+                  (cost.known && cost.amount <= 0)) {
+                throw new Error("quality cost is not backed by valid Runner telemetry");
+              }
+              validateUsage(cost.usage, "quality cost.usage");
+              if (cost.usage.total_tokens !== qualityEvidence.usage_total_tokens) {
+                throw new Error("quality usage total differs from normalized cost telemetry");
+              }
+
+              const responseSHA256 = fileSHA256(
+                process.env.QUALITY_RESPONSE_PATH,
+                "normalized quality response",
+                8 * 1024 * 1024,
+              );
+              const telemetryPath = process.env.RUNNER_TELEMETRY_PATH;
+              const telemetryLabel = "Runner quality telemetry";
+              const telemetrySHA256 = fileSHA256(
+                telemetryPath,
+                telemetryLabel,
+                4 * 1024 * 1024,
+              );
+              if (qualityEvidence.response_sha256 !== responseSHA256 ||
+                  qualityEvidence.runner_telemetry_sha256 !== telemetrySHA256 ||
+                  qualityEvidence.final_result_sha256 !== finalResultSHA256) {
+                throw new Error("platform quality evidence digests do not match the downloaded artifacts");
+              }
+
+              const telemetry = readObject(
+                telemetryPath,
+                telemetryLabel,
+                4 * 1024 * 1024,
+              );
+              const telemetryCost = telemetry.cost;
+              if (telemetry.source !== telemetrySource ||
+                  telemetry.status !== "success" ||
+                  typeof telemetry.session_id !== "string" || telemetry.session_id.trim() === "" ||
+                  typeof telemetry.request_id !== "string" || telemetry.request_id.trim() === "" ||
+                  !hasExactKeys(telemetry.model, ["provider", "name", "version", "parameters"]) ||
+                  telemetry.model.provider !== model.provider ||
+                  telemetry.model.name !== model.name ||
+                  !(
+                    telemetry.model.version === model.version ||
+                    (telemetry.model.version === "" && model.version === "unreported")
+                  ) ||
+                  !telemetry.usage || Array.isArray(telemetry.usage) ||
+                  typeof telemetry.usage !== "object" ||
+                  !Array.isArray(telemetry.tool_calls) ||
+                  !telemetryCost || Array.isArray(telemetryCost) ||
+                  typeof telemetryCost !== "object" ||
+                  telemetryCost.amount !== cost.amount ||
+                  telemetryCost.currency !== cost.currency ||
+                  telemetryCost.known !== cost.known ||
+                  (Object.hasOwn(telemetry, "error") &&
+                    (typeof telemetry.error !== "string" || telemetry.error !== ""))) {
+                throw new Error("Runner telemetry identity, cost, or status is invalid");
+              }
+              if (Object.hasOwn(telemetry, "turns")) {
+                nonNegativeInteger(telemetry.turns, "Runner telemetry turns");
+              }
+              nonNegativeInteger(telemetry.duration_ms, "Runner telemetry duration_ms");
+              for (const key of [
+                "input_tokens",
+                "output_tokens",
+                "cache_read_tokens",
+                "cache_write_tokens",
+                "reasoning_tokens",
+                "total_tokens",
+              ]) {
+                nonNegativeInteger(telemetry.usage[key], `Runner telemetry usage.${key}`);
+                if (telemetry.usage[key] !== cost.usage[key]) {
+                  throw new Error(`Runner telemetry usage.${key} differs from normalized response`);
+                }
+              }
+              if (telemetry.tool_calls.length !== cost.usage.tool_calls) {
+                throw new Error("Runner telemetry tool_calls differs from normalized response");
+              }
+              const expectedParameters = { ...model.parameters };
+              delete expectedParameters.telemetry_source;
+              assert.deepEqual(
+                telemetry.model.parameters,
+                expectedParameters,
+                "Runner telemetry model parameters differ from normalized response",
+              );
+              core.info(`validated bound release evidence for ${draft.admission_run_id} from Actions run ${draft.admission_actions_run_id}`);
+            } catch (error) {
+              core.setFailed(error.message);
+            }
 
       - name: Run final release gate
         id: tayama
-        uses: <owner>/<repository>/.github/actions/tayama-ci@v0.1.3
+        uses: <owner>/<repository>/.github/actions/tayama-ci@v0.1.4
         with:
           operation: release
-          version: "0.1.3"
+          version: "0.1.4"
           repo-root: .
           gate-run-id: ${{ inputs.admission_run_id }}
-          cursor-home: ${{ runner.temp }}/tayama-quality-home
+          admission-actions-run-id: ${{ inputs.admission_actions_run_id }}
+          advisor-model: ${{ vars.TAYAMA_ADVISOR_MODEL }}
+          skill-home: ${{ runner.temp }}/tayama-agent-home
           signoff-by: ${{ inputs.signoff_by }}
           release-draft-path: ${{ runner.temp }}/tayama-release-draft/${{ inputs.release_draft_path }}
           release-draft-root: ${{ runner.temp }}/tayama-release-draft

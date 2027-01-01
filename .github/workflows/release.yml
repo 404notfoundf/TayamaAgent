@@ -20,10 +20,28 @@ on:
         required: true
         type: string
       budget_usd:
-        description: Maximum model cost for each Agent and backtest variant
+        description: Maximum self-reported cost accepted by a legacy baseline binary
         required: true
         default: "20.00"
         type: string
+      budget_tokens:
+        description: Maximum measured Runner Token usage for each candidate Agent
+        required: true
+        default: "10000000"
+        type: string
+      advisor_model:
+        description: Optional fixed model for independent Advisor; defaults to repository variable TAYAMA_ADVISOR_MODEL
+        required: false
+        default: ""
+        type: string
+      agent_runner:
+        description: Bundled Runner adapter used by the real release backtests
+        required: true
+        default: codex
+        type: choice
+        options:
+          - codex
+          - claude
 
 permissions:
   contents: read
@@ -47,6 +65,10 @@ jobs:
           BASELINE_TAG: ${{ inputs.baseline_tag }}
           COMMIT_SHA: ${{ inputs.commit_sha }}
           BUDGET_USD: ${{ inputs.budget_usd }}
+          BUDGET_TOKENS: ${{ inputs.budget_tokens }}
+          AGENT_RUNNER: ${{ inputs.agent_runner }}
+          TAYAMA_AGENT_MODEL: ${{ vars.TAYAMA_AGENT_MODEL }}
+          TAYAMA_ADVISOR_MODEL: ${{ inputs.advisor_model || vars.TAYAMA_ADVISOR_MODEL }}
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = "refs/heads/main" || {
@@ -85,6 +107,23 @@ jobs:
             echo "::error::budget_usd must be greater than zero"
             exit 1
           }
+          [[ "$BUDGET_TOKENS" =~ ^[1-9][0-9]*$ ]] || {
+            echo "::error::budget_tokens must be a positive integer"
+            exit 1
+          }
+          [[ "$AGENT_RUNNER" == "codex" || "$AGENT_RUNNER" == "claude" ]] || {
+            echo "::error::agent_runner must be codex or claude"
+            exit 1
+          }
+          [[ "$TAYAMA_AGENT_MODEL" =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$ ]] || {
+            echo "::error::TAYAMA_AGENT_MODEL must pin one model"
+            exit 1
+          }
+          if [[ -n "$TAYAMA_ADVISOR_MODEL" ]] &&
+             [[ ! "$TAYAMA_ADVISOR_MODEL" =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$ ]]; then
+            echo "::error::TAYAMA_ADVISOR_MODEL must pin one model when configured"
+            exit 1
+          fi
           gh release view "$BASELINE_TAG" >/dev/null
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             echo "::error::release $RELEASE_TAG already exists"
@@ -94,6 +133,21 @@ jobs:
             echo "::error::tag $RELEASE_TAG already exists"
             exit 1
           fi
+
+      - name: Require fixed Harness Skill source
+        shell: bash
+        env:
+          TAYAMA_HARNESS_REPOSITORY: ${{ vars.TAYAMA_HARNESS_REPOSITORY }}
+          TAYAMA_HARNESS_REF: ${{ vars.TAYAMA_HARNESS_REF }}
+          TAYAMA_HARNESS_SKILL_ROOT: ${{ vars.TAYAMA_HARNESS_SKILL_ROOT }}
+        run: |
+          set -euo pipefail
+          [[ "$TAYAMA_HARNESS_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
+          [[ "$TAYAMA_HARNESS_REF" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$TAYAMA_HARNESS_SKILL_ROOT" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]]
+          case "/$TAYAMA_HARNESS_SKILL_ROOT/" in
+            */../*|*/./*|*//*) echo "::error::TAYAMA_HARNESS_SKILL_ROOT must be a normalized relative path"; exit 1 ;;
+          esac
 
   checks:
     name: CI and release checks
@@ -160,22 +214,22 @@ jobs:
           - agent: diagnose
             module: diagnose-agent
             binary: tayama-diagnose
-            skill: diagnose-agent/.cursor/skills/diagnose-agent/SKILL.md
+            skill: diagnose-agent/skills/diagnose-agent/SKILL.md
             variant: baseline
           - agent: diagnose
             module: diagnose-agent
             binary: tayama-diagnose
-            skill: diagnose-agent/.cursor/skills/diagnose-agent/SKILL.md
+            skill: diagnose-agent/skills/diagnose-agent/SKILL.md
             variant: candidate
           - agent: gate
             module: gate-agent
             binary: tayama-gate
-            skill: gate-agent/.cursor/skills/gate-agent/SKILL.md
+            skill: gate-agent/skills/gate-agent/SKILL.md
             variant: baseline
           - agent: gate
             module: gate-agent
             binary: tayama-gate
-            skill: gate-agent/.cursor/skills/gate-agent/SKILL.md
+            skill: gate-agent/skills/gate-agent/SKILL.md
             variant: candidate
     steps:
       - name: Check out exact candidate
@@ -211,29 +265,129 @@ jobs:
       - name: Require model credential
         shell: bash
         env:
-          CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+          TAYAMA_RUNNER_API_KEY: ${{ secrets.TAYAMA_RUNNER_API_KEY }}
         run: |
-          if [ -z "${CURSOR_API_KEY:-}" ]; then
-            echo "::error::Set CURSOR_API_KEY in the tayama-agent-release Environment"
+          if [ -z "${TAYAMA_RUNNER_API_KEY:-}" ]; then
+            echo "::error::Set TAYAMA_RUNNER_API_KEY in the tayama-agent-release Environment"
             exit 1
           fi
 
-      - name: Install pinned Cursor CLI
+      - name: Install pinned Codex CLI
+        if: ${{ inputs.agent_runner == 'codex' }}
         shell: bash
+        env:
+          TAYAMA_CODEX_CLI_VERSION: ${{ vars.TAYAMA_CODEX_CLI_VERSION }}
         run: |
-          bash scripts/install-cursor-cli.sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          set -euo pipefail
+          [[ "$TAYAMA_CODEX_CLI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9._-]+)?$ ]] || {
+            echo "::error::Set TAYAMA_CODEX_CLI_VERSION to an exact Codex CLI version"
+            exit 1
+          }
+          npm install --global "@openai/codex@$TAYAMA_CODEX_CLI_VERSION"
+          test "$(codex --version | head -n 1 | tr -c 'A-Za-z0-9._:/-' '_' | sed 's/^_*//;s/_*$//')" = "codex-cli_$TAYAMA_CODEX_CLI_VERSION" || {
+            echo "::error::Installed Codex CLI version does not match TAYAMA_CODEX_CLI_VERSION"
+            exit 1
+          }
+
+      - name: Install pinned Claude Code CLI
+        if: ${{ inputs.agent_runner == 'claude' }}
+        shell: bash
+        env:
+          TAYAMA_CLAUDE_CLI_VERSION: ${{ vars.TAYAMA_CLAUDE_CLI_VERSION }}
+        run: |
+          set -euo pipefail
+          [[ "$TAYAMA_CLAUDE_CLI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9._-]+)?$ ]] || {
+            echo "::error::Set TAYAMA_CLAUDE_CLI_VERSION to an exact Claude Code CLI version"
+            exit 1
+          }
+          npm install --global "@anthropic-ai/claude-code@$TAYAMA_CLAUDE_CLI_VERSION"
+          claude --version | grep -Fq "$TAYAMA_CLAUDE_CLI_VERSION" || {
+            echo "::error::Installed Claude Code CLI version does not match TAYAMA_CLAUDE_CLI_VERSION"
+            exit 1
+          }
+      - name: Require fixed Harness Skill source
+        shell: bash
+        env:
+          TAYAMA_HARNESS_REPOSITORY: ${{ vars.TAYAMA_HARNESS_REPOSITORY }}
+          TAYAMA_HARNESS_REF: ${{ vars.TAYAMA_HARNESS_REF }}
+          TAYAMA_HARNESS_SKILL_ROOT: ${{ vars.TAYAMA_HARNESS_SKILL_ROOT }}
+        run: |
+          set -euo pipefail
+          [[ "$TAYAMA_HARNESS_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
+          [[ "$TAYAMA_HARNESS_REF" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$TAYAMA_HARNESS_SKILL_ROOT" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]]
+          case "/$TAYAMA_HARNESS_SKILL_ROOT/" in
+            */../*|*/./*|*//*) echo "::error::TAYAMA_HARNESS_SKILL_ROOT must be a normalized relative path"; exit 1 ;;
+          esac
+          test ! -e "$GITHUB_WORKSPACE/.tayama-harness"
+
+      - name: Check out trusted Harness Skills
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.TAYAMA_HARNESS_REPOSITORY }}
+          ref: ${{ vars.TAYAMA_HARNESS_REF }}
+          path: .tayama-harness
+          sparse-checkout: |
+            ${{ vars.TAYAMA_HARNESS_SKILL_ROOT }}/diagnosing-bugs
+            ${{ vars.TAYAMA_HARNESS_SKILL_ROOT }}/performance-toolkit
+            ${{ vars.TAYAMA_HARNESS_SKILL_ROOT }}/research
+            ${{ vars.TAYAMA_HARNESS_SKILL_ROOT }}/expert-reviewer
+            ${{ vars.TAYAMA_HARNESS_SKILL_ROOT }}/arch-review
+            ${{ vars.TAYAMA_HARNESS_SKILL_ROOT }}/security-audit
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Stage trusted Harness Skills outside the candidate
+        shell: bash
+        env:
+          TAYAMA_HARNESS_SKILL_ROOT: ${{ vars.TAYAMA_HARNESS_SKILL_ROOT }}
+        run: |
+          set -euo pipefail
+          checkout_root="$GITHUB_WORKSPACE/.tayama-harness"
+          cleanup() {
+            rm -rf -- "$checkout_root"
+          }
+          trap cleanup EXIT
+          test -d "$checkout_root"
+          test ! -L "$checkout_root"
+          test "$(realpath -e "$checkout_root")" = "$(realpath -e "$GITHUB_WORKSPACE")/.tayama-harness"
+          skill_root="$checkout_root/$TAYAMA_HARNESS_SKILL_ROOT"
+          test -d "$skill_root"
+          test ! -L "$skill_root"
+          test "$(realpath -e "$skill_root")" = "$(realpath -e "$checkout_root")/$TAYAMA_HARNESS_SKILL_ROOT"
+          for name in diagnosing-bugs performance-toolkit research expert-reviewer arch-review security-audit; do
+            source="$skill_root/$name"
+            target="$RUNNER_TEMP/tayama-agent-home/skills/$name"
+            test -d "$source"
+            test ! -L "$source"
+            test "$(realpath -e "$source")" = "$(realpath -e "$skill_root")/$name"
+            test -f "$source/SKILL.md"
+            test ! -L "$source/SKILL.md"
+            test ! -e "$target"
+            unexpected="$(find "$source" -mindepth 1 \( -type l -o ! -type d ! -type f \) -print -quit)"
+            test -z "$unexpected"
+            mkdir -p "$(dirname "$target")"
+            cp -a -- "$source" "$target"
+            unexpected="$(find "$target" -mindepth 1 \( -type l -o ! -type d ! -type f \) -print -quit)"
+            test -z "$unexpected"
+            test -f "$target/SKILL.md"
+            test ! -L "$target/SKILL.md"
+          done
 
       - name: Run real regression case set
         shell: bash
         env:
-          CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+          TAYAMA_SKILL_HOME: ${{ runner.temp }}/tayama-agent-home
           VERSION: ${{ inputs.version }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           BASELINE_TAG: ${{ inputs.baseline_tag }}
           COMMIT_SHA: ${{ inputs.commit_sha }}
           BUDGET_USD: ${{ inputs.budget_usd }}
+          BUDGET_TOKENS: ${{ inputs.budget_tokens }}
+          TAYAMA_AGENT_MODEL: ${{ vars.TAYAMA_AGENT_MODEL }}
+          TAYAMA_ADVISOR_MODEL: ${{ inputs.advisor_model || vars.TAYAMA_ADVISOR_MODEL }}
           AGENT: ${{ matrix.agent }}
+          AGENT_RUNNER: ${{ inputs.agent_runner }}
           MODULE: ${{ matrix.module }}
           BINARY_NAME: ${{ matrix.binary }}
           SKILL_PATH: ${{ matrix.skill }}
@@ -277,18 +431,53 @@ jobs:
 
           test -x "$binary"
           test "$("$binary" version)" = "$BINARY_NAME $expected_version"
+          baseline_supports_trusted_codex=false
+          if [ -f "$baseline_root/scripts/runner-codex.sh" ] &&
+             grep -R -Fq --include='*.go' -- 'tayama-runner/v1' \
+               "$baseline_root/platform/evaluation" &&
+             grep -R -Fq --include='*.go' -- 'codex-cli-jsonl' \
+               "$baseline_root/platform/evaluation"; then
+            baseline_supports_trusted_codex=true
+          fi
+          runner_args=()
+          case "$AGENT_RUNNER" in
+            codex)
+              runner="$GITHUB_WORKSPACE/scripts/runner-codex.sh"
+              if [ "$VARIANT" = "baseline" ] &&
+                 [ "$baseline_supports_trusted_codex" = "false" ]; then
+                runner="$GITHUB_WORKSPACE/scripts/runner-codex-legacy.sh"
+                runner_args+=(--runner-arg "$TAYAMA_AGENT_MODEL")
+                if [ -n "${TAYAMA_ADVISOR_MODEL:-}" ]; then
+                  runner_args+=(--runner-arg "$TAYAMA_ADVISOR_MODEL")
+                fi
+              fi
+              ;;
+            claude)
+              runner="$GITHUB_WORKSPACE/scripts/runner-claude.sh"
+              ;;
+            *)
+              echo "::error::unsupported agent_runner $AGENT_RUNNER"
+              exit 1
+              ;;
+          esac
+          test -f "$runner"
+          runner_args=(--runner-arg "$runner" "${runner_args[@]}")
 
           set +e
+          budget_args=(--budget-tokens "$BUDGET_TOKENS")
+          if [ "$VARIANT" = "baseline" ]; then
+            budget_args=(--budget "$BUDGET_USD")
+          fi
           (
             cd "$source_root"
             "$binary" backtest \
               --cases-dir "$source_root/$MODULE/cases" \
               --runner bash \
-              --runner-arg "$GITHUB_WORKSPACE/scripts/runner-cursor.sh" \
+              "${runner_args[@]}" \
               --skill-file "$source_root/$SKILL_PATH" \
               --history-dir "$history" \
               --output "$RUNNER_TEMP/backtest-$AGENT-$VARIANT.json" \
-              --budget "$BUDGET_USD"
+              "${budget_args[@]}"
           )
           status=$?
           set -e
@@ -307,12 +496,22 @@ jobs:
           mapfile -t reports < <(find "$history" -maxdepth 1 -type f -name '*.json' -print | sort)
           test "${#reports[@]}" -eq 1
           report="${reports[0]}"
+          model_hash="$(printf '%s' "$TAYAMA_AGENT_MODEL" | sha256sum | awk '{print $1}')"
+          advisor_model="${TAYAMA_ADVISOR_MODEL:-}"
+          advisor_model_hash=""
+          if [ -n "$advisor_model" ]; then
+            advisor_model_hash="$(printf '%s' "$advisor_model" | sha256sum | awk '{print $1}')"
+          fi
           jq -e \
             --arg agent "$AGENT" \
             --arg version "$expected_version" \
             --arg skill_hash "sha256:$skill_hash" \
             --arg commit "$expected_commit" \
             --arg variant "$VARIANT" \
+            --arg model "$TAYAMA_AGENT_MODEL" \
+            --arg model_hash "sha256:$model_hash" \
+            --arg advisor_model "$advisor_model" \
+            --arg advisor_model_hash "sha256:$advisor_model_hash" \
             '
               .agent == $agent and
               .mode == "real" and
@@ -331,7 +530,18 @@ jobs:
               .aborted == false and
               .scored_runs == .total and
               (if $variant == "candidate" then
-                 .passed == .total and .failed == 0 and .mean_score == 1
+                 .passed == .total and .failed == 0 and .mean_score == 1 and
+                 .budget_tokens > 0 and .total_tokens > 0 and
+                 .budget_enforcement == "post_case" and
+                 .runtime.requested_model == $model and
+                 .runtime.requested_model_sha256 == $model_hash and
+                 (if $advisor_model == "" then
+                    (.runtime | has("requested_advisor_model") | not) and
+                    (.runtime | has("requested_advisor_model_sha256") | not)
+                  else
+                    .runtime.requested_advisor_model == $advisor_model and
+                    .runtime.requested_advisor_model_sha256 == $advisor_model_hash
+                  end)
                else
                  .failed >= 0
                end)
@@ -343,7 +553,8 @@ jobs:
             passed: .passed,
             total: .total,
             mean_score: .mean_score,
-            total_cost: .total_cost
+            total_cost: .total_cost,
+            budget_enforcement: .budget_enforcement
           }' "$report" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload immutable backtest report
@@ -425,10 +636,10 @@ jobs:
             test "${#candidate[@]}" -eq 1
             if [ "$agent" = "diagnose" ]; then
               binary="$candidate_binary_root/tayama-diagnose"
-              skill="$GITHUB_WORKSPACE/diagnose-agent/.cursor/skills/diagnose-agent/SKILL.md"
+              skill="$GITHUB_WORKSPACE/diagnose-agent/skills/diagnose-agent/SKILL.md"
             else
               binary="$candidate_binary_root/tayama-gate"
-              skill="$GITHUB_WORKSPACE/gate-agent/.cursor/skills/gate-agent/SKILL.md"
+              skill="$GITHUB_WORKSPACE/gate-agent/skills/gate-agent/SKILL.md"
             fi
             TAYAMA_HISTORY_DIR="$history" "$binary" publish \
               --version "$VERSION" \

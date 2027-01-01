@@ -45,13 +45,21 @@ func TestValidateBacktestCaseMetadata(t *testing.T) {
 
 func TestCheckBacktestCaseBudget(t *testing.T) {
 	budget := 0.5
-	if exceeded, err := CheckBacktestCaseBudget(AdapterCost{Amount: 0.5, Currency: "USD"}, &budget); err != nil || exceeded {
+	if exceeded, err := CheckBacktestCaseBudget(AdapterCost{Amount: 0.5, Currency: "USD", Known: true}, &budget); err != nil || exceeded {
 		t.Fatalf("恰好等于预算不应超限：exceeded=%v err=%v", exceeded, err)
 	}
-	if exceeded, err := CheckBacktestCaseBudget(AdapterCost{Amount: 0.51, Currency: "USD"}, &budget); err != nil || !exceeded {
+	if exceeded, err := CheckBacktestCaseBudget(AdapterCost{Amount: 0.51, Currency: "USD", Known: true}, &budget); err != nil || !exceeded {
 		t.Fatalf("超过预算应被识别：exceeded=%v err=%v", exceeded, err)
 	}
-	if _, err := CheckBacktestCaseBudget(AdapterCost{Amount: 1, Currency: "CNY"}, &budget); err == nil {
+	if _, err := CheckBacktestCaseBudget(AdapterCost{Amount: 1, Currency: "CNY", Known: true}, &budget); err == nil {
 		t.Fatal("非 USD 预算应被拒绝")
+	}
+	if exceeded, err := CheckBacktestCaseBudget(
+		AdapterCost{
+			Amount: 0, Currency: "USD", Known: false,
+			Source: RunnerResponseSource,
+		}, &budget,
+	); err == nil || exceeded {
+		t.Fatalf("未知成本必须拒绝验证 Case 美元预算：exceeded=%v err=%v", exceeded, err)
 	}
 }

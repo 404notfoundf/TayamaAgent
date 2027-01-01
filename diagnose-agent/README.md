@@ -14,19 +14,20 @@ Go 1.24+、git。诊断对象中的测试和 lint 工具由业务仓自行提供
 go build -buildvcs=false -o tayama-diagnose.exe .
 ```
 
-把生成的 `tayama-diagnose` 或 `tayama-diagnose.exe` 放入 `PATH`，Cursor Skill 会直接调用它。
+把生成的 `tayama-diagnose` 或 `tayama-diagnose.exe` 放入 `PATH`，安装的 Agent Skill 会直接调用它。
 
 ## 使用
 
-在 Cursor 中说“诊断这次失败”，由 `.cursor/skills/diagnose-agent/SKILL.md` 驱动。也可以直接运行：
+在支持的 Agent 宿主中说“诊断这次失败”，由安装到 `TAYAMA_SKILL_HOME/skills/diagnose-agent/SKILL.md` 的 Skill 驱动；仓库源码位于中性的 `skills/diagnose-agent/SKILL.md`。也可以直接运行：
 
 ```bash
 tayama-diagnose collect --repo-root <业务仓> --symptom "单测失败" --command "python -m pytest" --confirm-command
+tayama-diagnose analyze-agent --repo-root <业务仓> --run-id <id> --runner <Agent执行器> [--runner-arg <参数>]
 tayama-diagnose analyze --repo-root <业务仓> --run-id <id> --file <结论.json> [--patch <diff>]
 tayama-diagnose patch --repo-root <业务仓> --run-id <id> --decision apply|reject
 tayama-diagnose feedback --repo-root <业务仓> --run-id <id> --comment "..." --expected "..." --reason <分类> --expected-status <状态> [--expected-rule <规则>]
 tayama-diagnose case --repo-root <业务仓> --run-id <id> --output <Case目录> --name <名称>
-tayama-diagnose backtest --cases-dir <Case目录> --runner <Agent执行器> [--grader <评分器>] [--repeats 3] [--output <报告.json>] [--history-dir <目录>]
+tayama-diagnose backtest --cases-dir <Case目录> --runner <Agent执行器> [--grader <评分器>] [--repeats 3] [--budget-tokens <Token数>] [--budget <USD>] [--output <报告.json>] [--history-dir <目录>]
 tayama-diagnose history --case <Case名> [--history-dir <目录>]
 tayama-diagnose review-queue [--history-dir <目录>] [--output <复核队列.json>]
 tayama-diagnose review-resolve --history-dir <目录> --report-id <报告ID> [--report-sha256 <摘要>] --case <Case名> --run <序号> --decision keep-expectation|update-case|fix-grader --comment "..." --by <复核人>
@@ -49,15 +50,15 @@ tayama-diagnose prune --repo-root <业务仓> --keep 20 [--max-age-days 30] [--m
 
 ## Harness 能力
 
-诊断采集前由外部 Agent 实际使用 `diagnosing-bugs` 建立红绿反馈循环。采集结果通过 `harness.required` 声明必需 Skill；超时、CPU、内存、延迟或性能问题会追加 `performance-toolkit`，需要外部事实时使用可选的 `research`。提交结论时，`harness_calls` 记录 Skill 名称、版本和本次产物；缺少必需调用时结果保持 `PARTIAL`。
+`analyze-agent` 在当前采集运行上启动真实主诊断 Runner；主模型完成根因和候选判断后，平台为 `diagnosing-bugs` 等必需 Skill 逐个启动独立隔离 Runner。采集结果通过 `harness.required` 声明必需 Skill；超时、CPU、内存、延迟或性能问题会追加 `performance-toolkit`，需要外部事实时使用可选的 `research`。主模型必须提交空的 `harness_calls`，平台执行成功后才生成正式调用；模型自报会转入 `model_harness_calls` 并使结果保持 `PARTIAL`。`analyze --file` 保留为显式 offline/外部产物兼容入口，不能代替平台隔离执行。
 
-版本的当前契约是对应 Harness `SKILL.md` 文件内容的 `sha256:<64 位小写十六进制>`，避免伪造语义版本。程序统一脱敏，保存到 `runs/<run_id>/evidence/harness/`，在 `calls.json` 和 `trace.jsonl` 中记录产物引用、内容哈希与版本。
+版本的当前契约是对应可信 Harness `SKILL.md` 文件内容的 `sha256:<64 位小写十六进制>`，平台执行账本位于 `evidence/harness/platform.json`。程序统一脱敏，保存产物、响应摘要、模型、耗时和成本，并在 `evidence/harness/calls.json` 与 `trace.jsonl` 中记录最终产物引用、内容哈希与版本。
 
-Harness 版本必须匹配程序找到的 SKILL.md 原始内容 SHA-256。查找位置包括 CURSOR_HOME 下的 skills、用户 Cursor/Agents/Codex Skill 目录和业务仓 Skill 目录。找不到文件或摘要不匹配时，调用无效并保持 PARTIAL。
+平台从 `TAYAMA_SKILL_HOME`、本次运行注入的受信 Skill 根目录以及用户级 Agents、Codex Skill 目录查找普通文件，不读取业务仓 `.cursor/skills` 或 `.agents/skills`。找不到 Skill、摘要不匹配、平台执行失败或账本被篡改时，正式诊断保持 `PARTIAL`。
 
-根因 Advisor 默认关闭。只有结论为 `likely`，或 `root_cause.evidence_conflicts` 列出至少两份属于本次运行且相互冲突的证据时，外部 Agent 才应再调用一次 `diagnosing-bugs`，并以 `role=advisor`、`trigger`、`outcome`、`duration_ms` 记录这次独立第二意见。成功调用需要产物；超时或失败需要 `error`。结果卡和 `result.json` 的 `advisor` 汇总触发原因、状态、调用次数与耗时，明确标注它只影响人工判断，不会自动修改根因结论或把 `likely` 升级为 `confirmed`。未触发时不会承担额外调用。
+根因 Advisor 默认关闭。只有结论为 `likely`，或 `root_cause.evidence_conflicts` 列出至少两份属于本次运行且相互冲突的证据时，平台才启动独立隔离 Runner 再执行一次 `diagnosing-bugs`，并把平台记录写入 `evidence/advisor/result.json`。主模型不能自行声明 Advisor 完成。结果卡和 `result.json` 的 `advisor` 汇总触发原因、状态、调用次数与耗时，明确标注它只影响人工判断，不会自动修改根因结论或把 `likely` 升级为 `confirmed`。未触发时不会承担额外调用。顶层 `cost` 会合并主诊断、平台 Harness 与 Advisor 的实测成本，并保留或去重组合遥测来源。
 
-Adapter 子进程只继承运行所需的系统路径、用户配置目录和显式 Adapter 参数，不继承其他宿主环境变量。
+每个主诊断、Harness 和 Advisor Runner 都使用独立的仓库隔离副本，只继承运行所需的系统路径、用户配置目录和显式 Adapter 参数，不继承其他宿主环境变量。
 
 ## 反馈与回测
 
@@ -65,12 +66,12 @@ Adapter 子进程只继承运行所需的系统路径、用户配置目录和显
 
 `case` 会直接复制反馈对应的固定证据和 Trace，写入 `feedback.json`、`origin.json` 和带人工期望的完整 `case.yml`。无需再复制证据目录或补写期望。`backtest` 随后会启动真实 Agent 执行器，把固定 Case、采集证据和当前 Skill 交给模型重新得出结论。使用 `--baseline` 可以比较两次报告中的修复项和回归项。
 
-真实模式必须配置 `--runner` 或 `TAYAMA_AGENT_RUNNER`，并由独立的评分步骤检查人工确认的期望答案和 rubric。评分器默认使用同一个执行器，可用 `--grader`、`--grader-arg` 或 `TAYAMA_GRADER_RUNNER` 改配。执行器从标准输入读取提示词，在工作目录中运行模型，并把结果写到 `TAYAMA_ADAPTER_OUTPUT`。它会收到 `TAYAMA_ADAPTER_REPO`、`TAYAMA_ADAPTER_EVIDENCE`、`TAYAMA_ADAPTER_PROMPT` 和 `TAYAMA_ADAPTER_SKILL`。发布包提供 Cursor CLI 适配脚本，内部以只读规划模式调用 `agent`；不在 `PATH` 时用 `CURSOR_AGENT_BIN` 指定。
+真实模式必须配置 `--runner` 或 `TAYAMA_AGENT_RUNNER`，并由独立的评分步骤检查人工确认的期望答案和 rubric。评分器默认使用同一个执行器，可用 `--grader`、`--grader-arg` 或 `TAYAMA_GRADER_RUNNER` 改配。执行器从标准输入读取提示词，在工作目录中运行模型，并把 `tayama-runner/v1` 封包、Codex JSONL 写到标准输出，由宿主捕获为可信结果。隔离模式会提供 `TAYAMA_ADAPTER_REPO`、`TAYAMA_ADAPTER_EVIDENCE`、`TAYAMA_ADAPTER_PROMPT` 和 `TAYAMA_ADAPTER_SKILL`，不再提供可写的 `TAYAMA_ADAPTER_OUTPUT`。发布包提供 `tayama-codex-runner` 和 `tayama-claude-runner`，也支持自定义 Runner。
 
 Windows 安装后：
 
 ```powershell
-$runner = "$env:LOCALAPPDATA\TayamaAgent\bin\tayama-cursor-runner.ps1"
+$runner = "$env:LOCALAPPDATA\TayamaAgent\bin\tayama-codex-runner.ps1"
 tayama-diagnose backtest --cases-dir <Case目录> \
   --runner powershell --runner-arg -NoProfile --runner-arg -File --runner-arg $runner
 ```
@@ -79,14 +80,16 @@ Linux 安装后：
 
 ```sh
 tayama-diagnose backtest --cases-dir <Case目录> \
-  --runner "$HOME/.local/bin/tayama-cursor-runner"
+  --runner "$HOME/.local/bin/tayama-codex-runner"
 ```
 
-不同宿主版本如果参数不同，可替换包装脚本，只要转发标准输入并写 `TAYAMA_ADAPTER_OUTPUT`。Prompt 已内嵌指定版本的 `SKILL.md`，自动定位不到时用 `--skill-file` 指定。
+不同宿主版本如果参数不同，可替换包装脚本，只要转发标准输入并把结构化结果写到标准输出。非可信兼容模式仍可从 `TAYAMA_ADAPTER_OUTPUT` 读取旧 Runner 的文件结果。Prompt 已内嵌指定版本的 `SKILL.md`，自动定位不到时用 `--skill-file` 指定。
 
-适配器的 stdout、stderr 分别最多保留末尾 1 MiB，结果文件最多读取 4 MiB。超过结果上限或没有结果文件且标准输出被截断时记为 `PARTIAL`。
+随包 Codex Runner 必须显式传入 `TAYAMA_RUNNER_API_KEY`。它只在临时 `CODEX_HOME` 中登录，登录后删除宿主凭据环境变量，不隐式读取 `~/.codex`；自定义 Runner 可接收 `TAYAMA_RUNNER_API_KEY` 及调用者显式提供的 `TAYAMA_RUNNER_*` 配置，必要时用 `TAYAMA_RUNNER_BIN` 或 `CODEX_AGENT_BIN` 指定由隔离器只读挂载的 CLI 可执行文件。Codex、Claude 和自定义 Runner 都是可选执行器，不是平台前置条件。
 
-每个 Case 的 `case.yml` 保存来源、预算、允许状态、人工确认的期望答案和版本化 rubric。真实 Case 必须标记 `provenance: real`，写明可追溯的 `origin` 信息，并保留对应回放包和 `origin.json`：
+可信模式的宿主 stdout 最多接收 16 MiB 原始 Runner 输出，stderr 运行日志保留末尾 1 MiB；任一需要作为可信结果的标准输出被截断都记为 `PARTIAL`。只有非可信兼容模式才回退读取最多 4 MiB 的旧结果文件。
+
+每个 Case 的 `case.yml` 保存来源、预算、允许状态、人工确认的期望答案和版本化 rubric。真实 Case 必须标记 `provenance: real`，写明可追溯的 `origin` 信息，并保留对应回放包和 `origin.json`。`budget_usd` 是历史 Case 契约中的美元预算字段。对提供可信 Runner 遥测但没有可信美元计价的真实结果，只有本次 suite 显式配置正 `--budget-tokens` 时才跳过该 Case 级美元预算；没有 Token 预算时仍记 `PARTIAL`，显式 `--budget` 或全局美元预算也仍拒绝未知成本：
 
 ```yaml
 provenance: real
@@ -164,7 +167,7 @@ rubric:
 
 真实模式每个 Case 默认重复运行三次，`--repeats` 可以覆盖。报告按 Case 输出成功率、最佳分、最差分、平均分、标准差和分差，并分别记录状态正确率、根因命中率、误报、漏报、关键证据使用率、延迟和成本。`irrelevant_evidence_refs` 记录与本次采集证据无关的模型引用；根因和修复建议由独立 rubric 评分器复核，分数理由与 `grader_evidence_refs` 一并保留。部分得分或程序断言与语义评分冲突时标为 `review_required`；这些样本进入人工复核集，不能由评分器自行改期望。
 
-`--budget <USD>` 在累计结论与评分成本超限后把当前运行记为 `BUDGET_EXCEEDED` 并中止剩余运行。中止结果和 `NOT_RUN` 不计入平均质量分。`--max-runs` 限制本次运行次数，未运行项保留为 `NOT_RUN`。
+`--budget-tokens <N>` 是候选真实回测的执行预算：平台在 Case（含主 Agent、平台 Harness、Advisor 和评分器）结束后按可信实测 Token 累计，超过后把当前运行记为 `BUDGET_EXCEEDED` 并中止剩余运行，报告记录 `budget_tokens`、`budget_enforcement=post_case` 和实测 Token。它不把未知美元成本变成 0；未知成本仍记录 `known=false` 并计入 `unmetered_runs`，`total_cost` 和基线成本差异保持为空，不能用于美元成本比较。显式 `--budget <USD>` 仍按美元结果累计并在未知成本、非 USD 或真正超限时失败，且不会被 Token 预算豁免。中止结果和 `NOT_RUN` 不计入平均质量分。`--max-runs` 限制本次运行次数，未运行项保留为 `NOT_RUN`。
 
 只验证程序逻辑时使用显式 `--fixture-mode`，程序读取 Case 中的固定 `analysis.json` 和 `grade.json`。比较已有模型产物时使用 `--model-outputs <目录>`，它只执行离线计分，报告中 `quality_eligible=false`，不能作为真实 Agent 回测结果。两种非真模式默认只运行一次。
 
@@ -189,7 +192,7 @@ diagnose-agent/
   main.go            唯一命令行入口
   diagnosis/         采集、规则、复核和补丁流程
   internal/testutil/ 测试辅助
-  .cursor/skills/   诊断 Skill 与模型复核指引
+  skills/diagnose-agent/ 诊断 Skill 与模型复核指引
   cases/            固定 Case
 ```
 

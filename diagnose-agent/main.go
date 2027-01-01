@@ -49,7 +49,7 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) int {
 	contracts.SetRuntimeMetadata(version, rulesVersion, skillHash)
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "用法：tayama-diagnose <collect|analyze|patch|feedback|case|backtest|history|review-queue|review-resolve|publish|rollback|prune> [options]")
+		fmt.Fprintln(stderr, "用法：tayama-diagnose <collect|analyze|analyze-agent|patch|feedback|case|backtest|history|review-queue|review-resolve|publish|rollback|prune> [options]")
 		return 2
 	}
 	if args[0] == "version" || args[0] == "--version" {
@@ -94,8 +94,36 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return protocolFailure(err, stderr)
 		}
-		result, err := diagnosis.Submit(*runID, analysis, *patch, *repo)
+		result, err := diagnosis.SubmitRecorded(*runID, analysis, *patch, *repo)
 		return outputResult(result, err, stdout, stderr)
+
+	case "analyze-agent":
+		flags := newFlagSet("analyze-agent", stderr)
+		repo := flags.String("repo-root", "", "")
+		runID := flags.String("run-id", "", "")
+		runner := flags.String("runner", "", "")
+		runnerArgs := listFlag{}
+		flags.Var(&runnerArgs, "runner-arg", "")
+		skillFile := flags.String("skill-file", "", "")
+		timeout := flags.Float64("timeout", 300, "")
+		if err := flags.Parse(args[1:]); err != nil {
+			return 2
+		}
+		if *runID == "" {
+			fmt.Fprintln(stderr, "缺少 --run-id")
+			return 2
+		}
+		result, execution, err := diagnosis.AnalyzeAgent(
+			*repo, *runID, *runner, runnerArgs, *skillFile, *timeout,
+		)
+		if err != nil {
+			return protocolFailure(err, stderr)
+		}
+		if execution.Outcome != evaluation.AdapterOutcomePass {
+			return protocolFailure(fmt.Errorf(
+				"Agent 诊断未完成（%s）：%s", execution.Outcome, execution.Reason), stderr)
+		}
+		return outputResult(result, nil, stdout, stderr)
 
 	case "patch":
 		flags := newFlagSet("patch", stderr)
@@ -157,6 +185,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		skillFile := flags.String("skill-file", "", "")
 		timeout := flags.Float64("timeout", 300, "")
 		budget := flags.Float64("budget", -1, "")
+		budgetTokens := flags.Int64("budget-tokens", 0, "")
 		maxRuns := flags.Int("max-runs", 0, "")
 		repeats := flags.Int("repeats", 0, "")
 		grader := flags.String("grader", "", "")
@@ -178,10 +207,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "--budget 不能小于 0")
 			return 2
 		}
+		if *budgetTokens < 0 {
+			fmt.Fprintln(stderr, "--budget-tokens 不能小于 0")
+			return 2
+		}
 		report, err := diagnosis.BacktestWithOptions(evaluation.BacktestOptions{
 			CasesDir: *casesDir, Baseline: *baseline, ModelOutputs: *modelOutputs,
 			FixtureMode: *fixtureMode, Runner: *runner, RunnerArgs: runnerArgs,
-			SkillFile: *skillFile, TimeoutSeconds: *timeout, Budget: budgetValue, MaxRuns: *maxRuns,
+			SkillFile: *skillFile, TimeoutSeconds: *timeout, Budget: budgetValue,
+			BudgetTokens: *budgetTokens, MaxRuns: *maxRuns,
 			Repeats: *repeats, Grader: *grader, GraderArgs: graderArgs,
 		})
 		if err != nil {

@@ -52,6 +52,20 @@ func sandboxEnvironment(parent []string, tempRoot string) []string {
 			environment = append(environment, item)
 		}
 	}
+	return overrideSandboxEnvironment(environment, tempRoot)
+}
+
+func isolatedProcessEnvironment(explicit []string, tempRoot string) []string {
+	environment := explicit
+	if explicit == nil {
+		environment = sandboxEnvironment(os.Environ(), tempRoot)
+	} else {
+		environment = append([]string(nil), explicit...)
+	}
+	return overrideSandboxEnvironment(environment, tempRoot)
+}
+
+func overrideSandboxEnvironment(environment []string, tempRoot string) []string {
 	override := map[string]string{
 		"HOME":                    filepath.Join(tempRoot, "home"),
 		"USERPROFILE":             filepath.Join(tempRoot, "home"),

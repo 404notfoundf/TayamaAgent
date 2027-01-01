@@ -66,6 +66,9 @@ func CheckBacktestCaseBudget(cost AdapterCost, budget *float64) (bool, error) {
 	if budget == nil {
 		return false, nil
 	}
+	if !cost.CostKnown() {
+		return false, contracts.Errorf("Case 模型成本未计量，无法验证美元预算")
+	}
 	if !strings.EqualFold(cost.Currency, "USD") {
 		return false, contracts.Errorf("Case 预算只支持 USD，适配器返回 %s", cost.Currency)
 	}
@@ -73,4 +76,42 @@ func CheckBacktestCaseBudget(cost AdapterCost, budget *float64) (bool, error) {
 		return false, contracts.Errorf("Case 成本不能为负数")
 	}
 	return cost.Amount > *budget, nil
+}
+
+// TrustedRunnerUnknownCost reports whether cost is validated Runner telemetry
+// with positive Token usage but no trusted USD amount.
+func TrustedRunnerUnknownCost(cost AdapterCost) bool {
+	if cost.Source != TrustedRunnerTelemetrySource ||
+		cost.Known || cost.Amount != 0 ||
+		!strings.EqualFold(cost.Currency, "USD") || cost.Usage == nil {
+		return false
+	}
+	usage := cost.Usage
+	if strings.TrimSpace(usage.SessionID) == "" ||
+		strings.TrimSpace(usage.RequestID) == "" {
+		return false
+	}
+	if err := ValidateRunnerUsage(RunnerUsage{
+		InputTokens:      usage.InputTokens,
+		OutputTokens:     usage.OutputTokens,
+		CacheReadTokens:  usage.CacheReadTokens,
+		CacheWriteTokens: usage.CacheWriteTokens,
+		ReasoningTokens:  usage.ReasoningTokens,
+		TotalTokens:      usage.TotalTokens,
+	}); err != nil {
+		return false
+	}
+	return usage.TotalTokens > 0 && usage.InputTokens+usage.OutputTokens > 0
+}
+
+// ExemptCaseUSDBudgetForTrustedRunner reports whether an agent may skip the
+// legacy Case-level budget_usd check. An explicit suite USD budget is never
+// exempted, and skipping requires a positive suite Token budget.
+func ExemptCaseUSDBudgetForTrustedRunner(
+	cost *AdapterCost,
+	suiteBudgetUSD *float64,
+	suiteBudgetTokens int64,
+) bool {
+	return suiteBudgetUSD == nil && suiteBudgetTokens > 0 &&
+		cost != nil && TrustedRunnerUnknownCost(*cost)
 }

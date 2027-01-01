@@ -24,6 +24,8 @@ type BacktestCaseExecution struct {
 	Grader         string
 	GraderArgs     []string
 	TimeoutSeconds float64
+	BudgetUSD      *float64
+	BudgetTokens   int64
 }
 
 // BacktestSuite supplies the agent-specific parts of a shared backtest run.
@@ -34,6 +36,8 @@ type BacktestSuite struct {
 	GraderPrompt  string
 	RunCase       func(BacktestCaseExecution) BacktestCaseResult
 }
+
+const budgetEnforcementPostCase = "post_case"
 
 type backtestSettings struct {
 	mode           string
@@ -104,8 +108,12 @@ func RunBacktestSuite(options BacktestOptions, suite BacktestSuite) (BacktestRep
 				SkillFile: skillFile, SkillErr: skillErr,
 				Grader: settings.grader, GraderArgs: settings.graderArgs,
 				TimeoutSeconds: settings.timeoutSeconds,
+				BudgetUSD:      options.Budget, BudgetTokens: options.BudgetTokens,
 			})
-			applyBacktestBudget(&report, &item, options.Budget, settings.mode, &abortedReason)
+			applyBacktestBudget(
+				&report, &item, options.Budget, options.BudgetTokens,
+				settings.mode, &abortedReason,
+			)
 			RecordBacktestCase(&report, item)
 		}
 	}
@@ -146,6 +154,9 @@ func normalizeBacktestSettings(options BacktestOptions) (backtestSettings, error
 	}
 	if options.Budget != nil && *options.Budget < 0 {
 		return backtestSettings{}, contracts.Errorf("预算不能小于 0")
+	}
+	if options.BudgetTokens < 0 {
+		return backtestSettings{}, contracts.Errorf("Token 预算不能小于 0")
 	}
 	if options.TimeoutSeconds < 0 {
 		return backtestSettings{}, contracts.Errorf("适配器超时时间不能小于 0")
@@ -197,6 +208,7 @@ func prepareBacktestRuntime(options BacktestOptions, suite BacktestSuite,
 	if settings.mode != "real" || settings.runner == "" {
 		return skillFile, nil, runtimeMetadata, nil
 	}
+	attachRequestedModels(runtimeMetadata)
 	if strings.TrimSpace(suite.SkillName) == "" {
 		return "", nil, nil, contracts.Errorf("真实回测缺少 Skill 名称")
 	}
@@ -212,18 +224,39 @@ func prepareBacktestRuntime(options BacktestOptions, suite BacktestSuite,
 	return skillFile, skillErr, runtimeMetadata, nil
 }
 
+func attachRequestedModels(runtimeMetadata map[string]any) {
+	for _, item := range []struct {
+		environment string
+		key         string
+	}{
+		{environment: agentModelEnvironment, key: "requested_model"},
+		{environment: advisorModelEnvironment, key: "requested_advisor_model"},
+	} {
+		value := strings.TrimSpace(os.Getenv(item.environment))
+		if value == "" {
+			continue
+		}
+		runtimeMetadata[item.key] = value
+		runtimeMetadata[item.key+"_sha256"] = ContentVersion(value)
+	}
+}
+
 func newBacktestReport(options BacktestOptions, suite BacktestSuite, settings backtestSettings,
 	datasetHash string, runtimeMetadata map[string]any) BacktestReport {
 	report := BacktestReport{
 		EvaluatedAt: contracts.NowISO(),
 		Agent:       suite.Agent, Mode: settings.mode, QualityEligible: settings.quality,
 		ModelOutputs: options.ModelOutputs, Adapter: RunnerName(settings.runner),
-		Budget: options.Budget, BudgetCurrency: "USD", MaxRuns: options.MaxRuns,
+		Budget: options.Budget, BudgetCurrency: "USD", BudgetTokens: options.BudgetTokens,
+		MaxRuns:     options.MaxRuns,
 		RunsPerCase: settings.repeats,
 		TotalCost:   map[string]float64{}, Cases: []BacktestCaseResult{},
 		DatasetHash: datasetHash, SourceRunIDs: CaseSourceRunIDs(options.CasesDir),
 		ScorerVersion: BacktestScorerVersion,
 		Environment:   BacktestEnvironment(), Runtime: runtimeMetadata,
+	}
+	if settings.mode == "real" && (options.Budget != nil || options.BudgetTokens > 0) {
+		report.BudgetEnforcement = budgetEnforcementPostCase
 	}
 	report.Environment["backtest_mode"] = settings.mode
 	report.Environment["timeout_seconds"] = settings.timeoutSeconds
@@ -243,24 +276,118 @@ func newBacktestReport(options BacktestOptions, suite BacktestSuite, settings ba
 	return report
 }
 
-func applyBacktestBudget(report *BacktestReport, item *BacktestCaseResult, budget *float64,
-	mode string, abortedReason *string) {
+func applyBacktestBudget(
+	report *BacktestReport,
+	item *BacktestCaseResult,
+	budget *float64,
+	budgetTokens int64,
+	mode string,
+	abortedReason *string,
+) {
 	if item.Outcome == "BUDGET_EXCEEDED" {
 		report.Aborted = true
 		report.AbortReason = item.Error
 		*abortedReason = item.Error
 		return
 	}
-	if mode != "real" || budget == nil || item.Cost == nil {
+	if item.Outcome == AdapterOutcomeNotRun {
+		return
+	}
+	if mode == "real" && item.CaseBudgetUSD != nil &&
+		(item.Cost == nil ||
+			(!item.Cost.CostKnown() &&
+				!ExemptCaseUSDBudgetForTrustedRunner(item.Cost, budget, budgetTokens))) {
+		reason := "Case 模型成本未计量，无法验证美元预算"
+		if item.Error != "" && !strings.Contains(item.Error, reason) {
+			reason = appendBacktestReason(item.Error, reason)
+		}
+		item.Outcome = AdapterOutcomePartial
+		item.Passed = false
+		item.Score = nil
+		item.ReviewRequired = true
+		if !containsBacktestReason(item.ReviewReasons, reason) {
+			item.ReviewReasons = append(item.ReviewReasons, reason)
+		}
+		item.Error = reason
+		*abortedReason = reason
+		report.Aborted = true
+		report.AbortReason = reason
+		return
+	}
+	if mode != "real" || (budget == nil && budgetTokens <= 0) {
+		return
+	}
+	if budgetTokens > 0 {
+		if item.Cost == nil || item.Cost.Usage == nil {
+			reason := "模型 Token 遥测缺失，无法验证 Token 预算"
+			item.Outcome = AdapterOutcomePartial
+			item.Passed = false
+			item.Score = nil
+			item.ReviewRequired = true
+			item.ReviewReasons = append(item.ReviewReasons, reason)
+			item.Error = appendBacktestReason(item.Error, reason)
+			*abortedReason = item.Error
+			report.Aborted = true
+			report.AbortReason = item.Error
+			return
+		}
+		totalTokens := report.TotalTokens + item.Cost.Usage.TotalTokens
+		if totalTokens > budgetTokens {
+			reason := fmt.Sprintf(
+				"累计 Token %d 超过预算 %d", totalTokens, budgetTokens,
+			)
+			item.Outcome = "BUDGET_EXCEEDED"
+			item.Passed = false
+			item.Score = nil
+			item.ReviewRequired = false
+			item.ReviewReasons = nil
+			item.Error = appendBacktestReason(item.Error, reason)
+			*abortedReason = item.Error
+			report.Aborted = true
+			report.AbortReason = item.Error
+			return
+		}
+	}
+	if budget == nil {
+		return
+	}
+	if item.Cost == nil {
+		reason := "模型成本缺失，无法验证美元预算"
+		item.Outcome = AdapterOutcomePartial
+		item.Passed = false
+		item.Score = nil
+		item.ReviewRequired = true
+		item.ReviewReasons = append(item.ReviewReasons, reason)
+		item.Error = appendBacktestReason(item.Error, reason)
+		*abortedReason = item.Error
+		report.Aborted = true
+		report.AbortReason = item.Error
+		return
+	}
+	if !item.Cost.CostKnown() {
+		reason := "模型成本未计量，无法验证美元预算"
+		item.Outcome = AdapterOutcomePartial
+		item.Passed = false
+		item.Score = nil
+		item.ReviewRequired = true
+		item.ReviewReasons = append(item.ReviewReasons, reason)
+		item.Error = appendBacktestReason(item.Error, reason)
+		*abortedReason = item.Error
+		report.Aborted = true
+		report.AbortReason = item.Error
 		return
 	}
 	if !strings.EqualFold(item.Cost.Currency, "USD") {
+		reason := "预算只支持 USD，适配器返回 " + item.Cost.Currency
 		item.Outcome = AdapterOutcomePartial
 		item.Passed = false
 		item.Score = nil
 		item.ReviewRequired = false
 		item.ReviewReasons = nil
-		item.Error = appendBacktestReason(item.Error, "预算只支持 USD，适配器返回 "+item.Cost.Currency)
+		item.Error = appendBacktestReason(item.Error, reason)
+		*abortedReason = item.Error
+		report.Aborted = true
+		report.AbortReason = item.Error
 		return
 	}
 	total := report.TotalCost["USD"] + item.Cost.Amount
@@ -284,4 +411,13 @@ func appendBacktestReason(current, next string) string {
 		return next
 	}
 	return current + "；" + next
+}
+
+func containsBacktestReason(values []string, needle string) bool {
+	for _, value := range values {
+		if strings.Contains(value, needle) {
+			return true
+		}
+	}
+	return false
 }

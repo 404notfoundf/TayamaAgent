@@ -119,7 +119,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return protocolFailure(err, stderr)
 		}
-		result, err := gates.SubmitReview(*runID, submitted, *repo)
+		result, err := gates.SubmitReviewRecorded(*runID, submitted, *repo)
 		return outputResult(result, err, stdout, stderr, *jsonOutput)
 
 	case "release":
@@ -207,6 +207,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		skillFile := flags.String("skill-file", "", "")
 		timeout := flags.Float64("timeout", 300, "")
 		budget := flags.Float64("budget", -1, "")
+		budgetTokens := flags.Int64("budget-tokens", 0, "")
 		maxRuns := flags.Int("max-runs", 0, "")
 		repeats := flags.Int("repeats", 0, "")
 		grader := flags.String("grader", "", "")
@@ -228,11 +229,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "--budget 不能小于 0")
 			return 2
 		}
+		if *budgetTokens < 0 {
+			fmt.Fprintln(stderr, "--budget-tokens 不能小于 0")
+			return 2
+		}
 		report, err := gates.BacktestWithOptions(evaluation.BacktestOptions{
 			CasesDir: *casesDir, Baseline: *baseline, ModelOutputs: *modelOutputs,
 			FixtureMode: *fixtureMode, AdvisorRequested: *advisor,
 			Runner: *runner, RunnerArgs: runnerArgs,
-			SkillFile: *skillFile, TimeoutSeconds: *timeout, Budget: budgetValue, MaxRuns: *maxRuns,
+			SkillFile: *skillFile, TimeoutSeconds: *timeout, Budget: budgetValue,
+			BudgetTokens: *budgetTokens, MaxRuns: *maxRuns,
 			Repeats: *repeats, Grader: *grader, GraderArgs: graderArgs,
 		})
 		if err != nil {

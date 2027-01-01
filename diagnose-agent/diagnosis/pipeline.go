@@ -8,6 +8,7 @@ import (
 	"time"
 
 	contracts "tayamaagent.local/platform/contracts"
+	"tayamaagent.local/platform/evaluation"
 	"tayamaagent.local/platform/harness"
 	"tayamaagent.local/platform/repocontext"
 	agentruntime "tayamaagent.local/platform/runtime"
@@ -500,6 +501,23 @@ func diagnosisEvidence(refs []string, reviewed []map[string]any) diagnosisEviden
 }
 
 func Submit(runID string, analysis map[string]any, patchPath, explicitRepo string) (map[string]any, error) {
+	return submit(runID, analysis, patchPath, explicitRepo, true)
+}
+
+// SubmitRecorded keeps the legacy analyze --file path compatible for offline
+// fixtures and externally produced analysis files. Formal diagnostics use the
+// platform Runner entry and strict Submit so model-reported Harness calls
+// cannot masquerade as platform execution.
+func SubmitRecorded(runID string, analysis map[string]any, patchPath, explicitRepo string) (map[string]any, error) {
+	return submit(runID, analysis, patchPath, explicitRepo, false)
+}
+
+func submit(
+	runID string,
+	analysis map[string]any,
+	patchPath, explicitRepo string,
+	requirePlatformHarness bool,
+) (map[string]any, error) {
 	repo, err := repoRoot(explicitRepo)
 	if err != nil {
 		return nil, err
@@ -511,13 +529,21 @@ func Submit(runID string, analysis map[string]any, patchPath, explicitRepo strin
 	var result map[string]any
 	err = record.Update(func(update *agentruntime.RunUpdate) error {
 		var updateErr error
-		result, updateErr = submitUpdate(repo, update, analysis, patchPath)
+		result, updateErr = submitUpdate(
+			repo, update, analysis, patchPath, requirePlatformHarness,
+		)
 		return updateErr
 	})
 	return result, err
 }
 
-func submitUpdate(repo string, record *agentruntime.RunUpdate, analysis map[string]any, patchPath string) (map[string]any, error) {
+func submitUpdate(
+	repo string,
+	record *agentruntime.RunUpdate,
+	analysis map[string]any,
+	patchPath string,
+	requirePlatformHarness bool,
+) (map[string]any, error) {
 	old, err := record.Result()
 	if err != nil {
 		return nil, err
@@ -669,10 +695,17 @@ func submitUpdate(repo string, record *agentruntime.RunUpdate, analysis map[stri
 		errorsList = append(errorsList, "缺少 suggestion.summary 或 verify_command")
 	}
 	advisorPolicy := diagnosisAdvisorPolicy(confidence, conflicts)
-	harnessCalls, harnessProblems, err := harness.Record(record, harness.Policy{
+	harnessPolicy := harness.Policy{
 		Agent: "diagnose", InputRef: "evidence/analysis-submitted.json",
 		Allowed: diagnoseHarness, Required: requiredHarness, Advisor: advisorPolicy,
-	}, analysis)
+	}
+	var harnessCalls []map[string]any
+	var harnessProblems []string
+	if requirePlatformHarness {
+		harnessCalls, harnessProblems, err = harness.Record(record, harnessPolicy, analysis)
+	} else {
+		harnessCalls, harnessProblems, err = harness.RecordRecorded(record, harnessPolicy, analysis)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -737,17 +770,39 @@ func submitUpdate(repo string, record *agentruntime.RunUpdate, analysis map[stri
 		uncovered = []any{}
 	}
 	evidenceRefs := append([]any{}, old["evidence_refs"].([]any)...)
+	if record.HasEvidence(harness.PlatformHarnessRecordPath) &&
+		!containsStringRef(evidenceRefs, harness.PlatformHarnessRecordPath) {
+		evidenceRefs = append(evidenceRefs, harness.PlatformHarnessRecordPath)
+	}
 	if len(harnessCalls) > 0 {
 		evidenceRefs = append(evidenceRefs, "evidence/harness/calls.json")
 		for _, call := range harnessCalls {
 			if ref := contracts.String(call, "artifact_ref"); ref != "" {
 				evidenceRefs = append(evidenceRefs, ref)
 			}
+			if ref := contracts.String(call, "response_ref"); ref != "" &&
+				!containsStringRef(evidenceRefs, ref) {
+				evidenceRefs = append(evidenceRefs, ref)
+			}
+		}
+	}
+	if record.HasEvidence("evidence/advisor/result.json") &&
+		!containsStringRef(evidenceRefs, "evidence/advisor/result.json") {
+		evidenceRefs = append(evidenceRefs, "evidence/advisor/result.json")
+	}
+	for _, ref := range []string{
+		"evidence/advisor/" + evaluation.RunnerTelemetryArtifact,
+		"evidence/advisor/runner-telemetry.json",
+		"evidence/adapter/" + evaluation.RunnerTelemetryArtifact,
+		"evidence/adapter/runner-telemetry.json",
+	} {
+		if record.HasEvidence(ref) && !containsStringRef(evidenceRefs, ref) {
+			evidenceRefs = append(evidenceRefs, ref)
 		}
 	}
 	return finish(record, map[string]any{
 		"status": status, "reason": reason, "feedback_loop": loop, "candidates": reviewed,
-		"model": contracts.ModelMetadata(analysis["model"]),
+		"model": contracts.ModelMetadata(analysis["model"]), "cost": analysis["cost"],
 		"root_cause": map[string]any{
 			"summary": rootSummary, "confidence": confidence, "evidence_refs": causeRefs,
 			"evidence_conflicts": conflicts,
@@ -763,6 +818,15 @@ func submitUpdate(repo string, record *agentruntime.RunUpdate, analysis map[stri
 		"evidence_refs": evidenceRefs, "warnings": warnings, "human_action": humanAction,
 		"harness": oldHarness, "harness_calls": harnessCalls, "advisor": advisor,
 	})
+}
+
+func containsStringRef(values []any, target string) bool {
+	for _, value := range values {
+		if text, ok := value.(string); ok && text == target {
+			return true
+		}
+	}
+	return false
 }
 
 func applyPatch(repo string, record agentruntime.RunRecord, check bool) string {

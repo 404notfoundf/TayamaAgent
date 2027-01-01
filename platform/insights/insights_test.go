@@ -26,7 +26,7 @@ func finishedRun(t *testing.T, repo, agent string) *agentruntime.Run {
 func exampleSession(sourceRunID string) Session {
 	return Session{
 		SchemaVersion: SchemaVersion,
-		Source:        "cursor",
+		Source:        "chat-export",
 		SessionID:     "session-001",
 		StartedAt:     "2026-12-28T10:00:00+08:00",
 		EndedAt:       "2026-12-28T10:05:00+08:00",

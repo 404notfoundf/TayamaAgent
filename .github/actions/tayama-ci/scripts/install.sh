@@ -78,9 +78,11 @@ for binary in tayama-diagnose tayama-gate tayama-workflow; do
     [[ -f "$path" && ! -L "$path" ]] || fail "发布归档缺少普通文件 $binary"
     chmod 755 "$path"
 done
-runner="$extract/runner-cursor.sh"
-[[ -f "$runner" && ! -L "$runner" ]] || fail "发布归档缺少普通文件 runner-cursor.sh"
-chmod 755 "$runner"
+for name in runner-codex.sh runner-claude.sh; do
+    runner="$extract/$name"
+    [[ -f "$runner" && ! -L "$runner" ]] || fail "发布归档缺少普通文件 $name"
+    chmod 755 "$runner"
+done
 
 output=${GITHUB_OUTPUT:?GITHUB_OUTPUT 未设置}
 printf 'bin_dir=%s\nversion=%s\n' "$extract" "$version" >> "$output"

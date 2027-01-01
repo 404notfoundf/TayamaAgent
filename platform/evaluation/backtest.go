@@ -52,6 +52,7 @@ type BacktestCaseResult struct {
 	Model              *AdapterModel          `json:"model,omitempty"`
 	GraderModel        *AdapterModel          `json:"grader_model,omitempty"`
 	AgentDurationMS    int64                  `json:"agent_duration_ms,omitempty"`
+	AdvisorDurationMS  int64                  `json:"advisor_duration_ms,omitempty"`
 	GraderDurationMS   int64                  `json:"grader_duration_ms,omitempty"`
 	DurationMS         int64                  `json:"duration_ms,omitempty"`
 	Cost               *AdapterCost           `json:"cost,omitempty"`
@@ -127,50 +128,56 @@ type BacktestCaseSummary struct {
 	TotalDurationMS       int64                   `json:"total_duration_ms"`
 	AverageDurationMS     float64                 `json:"average_duration_ms"`
 	TotalCost             map[string]float64      `json:"total_cost"`
+	TotalTokens           int64                   `json:"total_tokens"`
+	UnmeteredRuns         int                     `json:"unmetered_runs"`
 	ReviewRequired        int                     `json:"review_required"`
 	Advisor               *BacktestAdvisorSummary `json:"advisor,omitempty"`
 }
 
 type BacktestReport struct {
-	ReportID        string                  `json:"report_id,omitempty"`
-	EvaluatedAt     string                  `json:"evaluated_at,omitempty"`
-	Agent           string                  `json:"agent"`
-	Mode            string                  `json:"mode"`
-	QualityEligible bool                    `json:"quality_eligible"`
-	ModelOutputs    string                  `json:"model_outputs,omitempty"`
-	Adapter         string                  `json:"adapter,omitempty"`
-	DatasetHash     string                  `json:"dataset_hash"`
-	SourceRunIDs    []string                `json:"source_run_ids,omitempty"`
-	ScorerVersion   string                  `json:"scorer_version"`
-	GitCommit       string                  `json:"git_commit"`
-	ConfigHash      string                  `json:"config_hash"`
-	Versions        BacktestVersions        `json:"versions"`
-	Budget          *float64                `json:"budget"`
-	BudgetCurrency  string                  `json:"budget_currency"`
-	MaxRuns         int                     `json:"max_runs"`
-	RunsPerCase     int                     `json:"runs_per_case"`
-	Environment     map[string]any          `json:"environment"`
-	Runtime         map[string]any          `json:"runtime"`
-	TotalCases      int                     `json:"total_cases"`
-	ScoredRuns      int                     `json:"scored_runs"`
-	MeanScore       float64                 `json:"mean_score"`
-	BestScore       float64                 `json:"best_score"`
-	WorstScore      float64                 `json:"worst_score"`
-	ReviewRequired  int                     `json:"review_required"`
-	Passed          int                     `json:"passed"`
-	Failed          int                     `json:"failed"`
-	NotRun          int                     `json:"not_run"`
-	Partial         int                     `json:"partial"`
-	BudgetExceeded  int                     `json:"budget_exceeded"`
-	Total           int                     `json:"total"`
-	TotalDurationMS int64                   `json:"total_duration_ms"`
-	TotalCost       map[string]float64      `json:"total_cost"`
-	Advisor         *BacktestAdvisorSummary `json:"advisor,omitempty"`
-	Aborted         bool                    `json:"aborted"`
-	AbortReason     string                  `json:"abort_reason,omitempty"`
-	Cases           []BacktestCaseResult    `json:"cases"`
-	CaseSummaries   []BacktestCaseSummary   `json:"case_summaries"`
-	Compare         *BacktestCompare        `json:"compare,omitempty"`
+	ReportID          string                  `json:"report_id,omitempty"`
+	EvaluatedAt       string                  `json:"evaluated_at,omitempty"`
+	Agent             string                  `json:"agent"`
+	Mode              string                  `json:"mode"`
+	QualityEligible   bool                    `json:"quality_eligible"`
+	ModelOutputs      string                  `json:"model_outputs,omitempty"`
+	Adapter           string                  `json:"adapter,omitempty"`
+	DatasetHash       string                  `json:"dataset_hash"`
+	SourceRunIDs      []string                `json:"source_run_ids,omitempty"`
+	ScorerVersion     string                  `json:"scorer_version"`
+	GitCommit         string                  `json:"git_commit"`
+	ConfigHash        string                  `json:"config_hash"`
+	Versions          BacktestVersions        `json:"versions"`
+	Budget            *float64                `json:"budget"`
+	BudgetCurrency    string                  `json:"budget_currency"`
+	BudgetTokens      int64                   `json:"budget_tokens,omitempty"`
+	BudgetEnforcement string                  `json:"budget_enforcement,omitempty"`
+	MaxRuns           int                     `json:"max_runs"`
+	RunsPerCase       int                     `json:"runs_per_case"`
+	Environment       map[string]any          `json:"environment"`
+	Runtime           map[string]any          `json:"runtime"`
+	TotalCases        int                     `json:"total_cases"`
+	ScoredRuns        int                     `json:"scored_runs"`
+	MeanScore         float64                 `json:"mean_score"`
+	BestScore         float64                 `json:"best_score"`
+	WorstScore        float64                 `json:"worst_score"`
+	ReviewRequired    int                     `json:"review_required"`
+	Passed            int                     `json:"passed"`
+	Failed            int                     `json:"failed"`
+	NotRun            int                     `json:"not_run"`
+	Partial           int                     `json:"partial"`
+	BudgetExceeded    int                     `json:"budget_exceeded"`
+	Total             int                     `json:"total"`
+	TotalDurationMS   int64                   `json:"total_duration_ms"`
+	TotalCost         map[string]float64      `json:"total_cost"`
+	TotalTokens       int64                   `json:"total_tokens"`
+	UnmeteredRuns     int                     `json:"unmetered_runs"`
+	Advisor           *BacktestAdvisorSummary `json:"advisor,omitempty"`
+	Aborted           bool                    `json:"aborted"`
+	AbortReason       string                  `json:"abort_reason,omitempty"`
+	Cases             []BacktestCaseResult    `json:"cases"`
+	CaseSummaries     []BacktestCaseSummary   `json:"case_summaries"`
+	Compare           *BacktestCompare        `json:"compare,omitempty"`
 }
 
 type BacktestOptions struct {
@@ -184,6 +191,7 @@ type BacktestOptions struct {
 	SkillFile        string
 	TimeoutSeconds   float64
 	Budget           *float64
+	BudgetTokens     int64
 	MaxRuns          int
 	Repeats          int
 	Grader           string
@@ -221,7 +229,14 @@ func RecordBacktestCase(report *BacktestReport, item BacktestCaseResult) {
 		if currency == "" {
 			currency = "UNKNOWN"
 		}
-		report.TotalCost[currency] += item.Cost.Amount
+		if item.Cost.CostKnown() {
+			report.TotalCost[currency] += item.Cost.Amount
+		} else {
+			report.UnmeteredRuns++
+		}
+		if item.Cost.Usage != nil {
+			report.TotalTokens += item.Cost.Usage.TotalTokens
+		}
 	}
 	if item.ReviewRequired {
 		report.ReviewRequired++
@@ -237,6 +252,8 @@ func FinalizeBacktestReport(report *BacktestReport) {
 	report.BestScore = 0
 	report.WorstScore = 0
 	report.ReviewRequired = 0
+	report.TotalTokens = 0
+	report.UnmeteredRuns = 0
 	report.Advisor = nil
 
 	order := []string{}
@@ -268,7 +285,14 @@ func FinalizeBacktestReport(report *BacktestReport) {
 				if currency == "" {
 					currency = "UNKNOWN"
 				}
-				summary.TotalCost[currency] += item.Cost.Amount
+				if item.Cost.CostKnown() {
+					summary.TotalCost[currency] += item.Cost.Amount
+				} else {
+					summary.UnmeteredRuns++
+				}
+				if item.Cost.Usage != nil {
+					summary.TotalTokens += item.Cost.Usage.TotalTokens
+				}
 			}
 			if item.ReviewRequired {
 				summary.ReviewRequired++
@@ -330,6 +354,8 @@ func FinalizeBacktestReport(report *BacktestReport) {
 		}
 		summary.Advisor = summarizeBacktestAdvisors(items)
 		report.ReviewRequired += summary.ReviewRequired
+		report.TotalTokens += summary.TotalTokens
+		report.UnmeteredRuns += summary.UnmeteredRuns
 		report.CaseSummaries = append(report.CaseSummaries, summary)
 	}
 	report.TotalCases = len(report.CaseSummaries)
@@ -576,7 +602,7 @@ func AttachBacktestBaseline(report *BacktestReport, baselinePath string) error {
 }
 
 func backtestScoreChange(name string, baseline, current BacktestCaseSummary) BacktestScoreChange {
-	return BacktestScoreChange{
+	change := BacktestScoreChange{
 		Name:                      name,
 		BaselineRuns:              baseline.Runs,
 		CurrentRuns:               current.Runs,
@@ -612,6 +638,12 @@ func backtestScoreChange(name string, baseline, current BacktestCaseSummary) Bac
 		CurrentAverageCost:        averageCaseCost(current),
 		CostChanges:               costDifference(averageCaseCost(current), averageCaseCost(baseline)),
 	}
+	if baseline.UnmeteredRuns > 0 || current.UnmeteredRuns > 0 {
+		change.BaselineAverageCost = map[string]float64{}
+		change.CurrentAverageCost = map[string]float64{}
+		change.CostChanges = map[string]float64{}
+	}
+	return change
 }
 
 func averageCaseCost(summary BacktestCaseSummary) map[string]float64 {
@@ -668,7 +700,14 @@ func backtestCaseSummaries(report *BacktestReport) map[string]BacktestCaseSummar
 			if currency == "" {
 				currency = "UNKNOWN"
 			}
-			summary.TotalCost[currency] += item.Cost.Amount
+			if item.Cost.CostKnown() {
+				summary.TotalCost[currency] += item.Cost.Amount
+			} else {
+				summary.UnmeteredRuns++
+			}
+			if item.Cost.Usage != nil {
+				summary.TotalTokens += item.Cost.Usage.TotalTokens
+			}
 		}
 		if item.Passed {
 			summary.Successes++

@@ -10,7 +10,7 @@ import (
 func reportTestSession(id, text string, signals []Signal) Session {
 	return Session{
 		SchemaVersion: SchemaVersion,
-		Source:        "cursor",
+		Source:        "chat-export",
 		SessionID:     id,
 		Messages: []Message{
 			{ID: "m1", Role: "user", Text: text},

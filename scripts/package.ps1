@@ -16,8 +16,8 @@ $output = Join-Path $root $OutputDir
 New-Item -ItemType Directory -Force -Path $output | Out-Null
 $publish = Join-Path ([System.IO.Path]::GetTempPath()) "tayama-agent-publish-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Force -Path $publish | Out-Null
-$diagnoseSkillHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $root "diagnose-agent\.cursor\skills\diagnose-agent\SKILL.md")).Hash.ToLowerInvariant()
-$gateSkillHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $root "gate-agent\.cursor\skills\gate-agent\SKILL.md")).Hash.ToLowerInvariant()
+$diagnoseSkillHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $root "diagnose-agent\skills\diagnose-agent\SKILL.md")).Hash.ToLowerInvariant()
+$gateSkillHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $root "gate-agent\skills\gate-agent\SKILL.md")).Hash.ToLowerInvariant()
 
 function Assert-StagedFile([string]$Stage, [string]$Relative, [string]$Target) {
     if (-not (Test-Path -LiteralPath (Join-Path $Stage $Relative) -PathType Leaf)) {
@@ -76,9 +76,9 @@ try {
                 Pop-Location
             }
             New-Item -ItemType Directory -Force -Path (Join-Path $stage "skills") | Out-Null
-            Copy-Item -Recurse -Force -LiteralPath (Join-Path $root "diagnose-agent\.cursor\skills\diagnose-agent") `
+            Copy-Item -Recurse -Force -LiteralPath (Join-Path $root "diagnose-agent\skills\diagnose-agent") `
                 -Destination (Join-Path $stage "skills\diagnose-agent")
-            Copy-Item -Recurse -Force -LiteralPath (Join-Path $root "gate-agent\.cursor\skills\gate-agent") `
+            Copy-Item -Recurse -Force -LiteralPath (Join-Path $root "gate-agent\skills\gate-agent") `
                 -Destination (Join-Path $stage "skills\gate-agent")
             Copy-Item -LiteralPath (Join-Path $root "docs\install.md") -Destination (Join-Path $stage "INSTALL.md")
             New-Item -ItemType Directory -Force -Path (Join-Path $stage "docs"), (Join-Path $stage "github-actions") | Out-Null
@@ -95,12 +95,14 @@ try {
                 -Destination (Join-Path $stage "github-actions\tayama-ci")
             if ($env:GOOS -eq "windows") {
                 Copy-Item -LiteralPath (Join-Path $root "scripts\install.ps1") -Destination $stage
-                Copy-Item -LiteralPath (Join-Path $root "scripts\runner-cursor.ps1") -Destination $stage
+                Copy-Item -LiteralPath (Join-Path $root "scripts\runner-codex.ps1") -Destination $stage
+                Copy-Item -LiteralPath (Join-Path $root "scripts\runner-claude.ps1") -Destination $stage
                 foreach ($relative in @(
                     "tayama-diagnose.exe",
                     "tayama-gate.exe",
                     "tayama-workflow.exe",
-                    "runner-cursor.ps1",
+                    "runner-codex.ps1",
+                    "runner-claude.ps1",
                     "install.ps1",
                     "skills\diagnose-agent\SKILL.md",
                     "skills\gate-agent\SKILL.md",
@@ -117,12 +119,14 @@ try {
                 Compress-Archive -Force -Path (Join-Path $stage "*") -DestinationPath $archive
             } else {
                 Copy-Item -LiteralPath (Join-Path $root "scripts\install.sh") -Destination $stage
-                Copy-Item -LiteralPath (Join-Path $root "scripts\runner-cursor.sh") -Destination $stage
+                Copy-Item -LiteralPath (Join-Path $root "scripts\runner-codex.sh") -Destination $stage
+                Copy-Item -LiteralPath (Join-Path $root "scripts\runner-claude.sh") -Destination $stage
                 foreach ($relative in @(
                     "tayama-diagnose",
                     "tayama-gate",
                     "tayama-workflow",
-                    "runner-cursor.sh",
+                    "runner-codex.sh",
+                    "runner-claude.sh",
                     "install.sh",
                     "skills/diagnose-agent/SKILL.md",
                     "skills/gate-agent/SKILL.md",

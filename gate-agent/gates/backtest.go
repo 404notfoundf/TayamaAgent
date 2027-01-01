@@ -74,6 +74,7 @@ func BacktestWithOptions(options evaluation.BacktestOptions) (evaluation.Backtes
 				execution.ModelOutputs, execution.Runner, execution.RunnerArgs,
 				execution.SkillFile, execution.SkillErr, execution.Grader,
 				execution.GraderArgs, execution.TimeoutSeconds, options.AdvisorRequested,
+				execution.BudgetUSD, execution.BudgetTokens,
 			)
 		},
 	})
@@ -88,7 +89,8 @@ func appendReason(current, next string) string {
 
 func runBacktestCase(name string, runNumber int, directory, mode, modelOutputs, runner string,
 	runnerArgs []string, skillFile string, skillErr error, grader string, graderArgs []string,
-	timeout float64, advisorRequested bool) evaluation.BacktestCaseResult {
+	timeout float64, advisorRequested bool, suiteBudgetUSD *float64,
+	suiteBudgetTokens int64) evaluation.BacktestCaseResult {
 	result := evaluation.BacktestCaseResult{
 		Name: name, Run: runNumber, Mode: mode, Adapter: evaluation.RunnerName(runner),
 		GraderAdapter: evaluation.RunnerName(grader),
@@ -114,7 +116,6 @@ func runBacktestCase(name string, runNumber int, directory, mode, modelOutputs, 
 	if err := yaml.Unmarshal(data, &config); err != nil {
 		return fail(evaluation.AdapterOutcomePartial, err.Error())
 	}
-	result.CaseBudgetUSD = config.BudgetUSD
 	if err := evaluation.ValidateBacktestCaseMetadata(config.BacktestCaseMetadata, gateCaseCategories); err != nil {
 		return fail(evaluation.AdapterOutcomePartial, err.Error())
 	}
@@ -225,11 +226,13 @@ func runBacktestCase(name string, runNumber int, directory, mode, modelOutputs, 
 			if evaluation.AdapterOutputExists(record.Evidence) {
 				outputRef = evaluation.AdapterArtifactRef("response.json")
 			}
-			if traceErr := record.Trace("model_adapter", execution.Outcome, agentruntime.TraceOptions{
-				Tool: runner, InputRef: evaluation.AdapterArtifactRef("prompt.md"),
-				OutputRef: outputRef, Detail: execution.Reason,
-			}); traceErr != nil {
-				return fail(evaluation.AdapterOutcomeNotRun, traceErr.Error())
+			if execution.Outcome != evaluation.AdapterOutcomePass {
+				if traceErr := record.Trace("model_adapter", execution.Outcome, agentruntime.TraceOptions{
+					Tool: runner, InputRef: evaluation.AdapterArtifactRef("prompt.md"),
+					OutputRef: outputRef, Detail: execution.Reason,
+				}); traceErr != nil {
+					return fail(evaluation.AdapterOutcomeNotRun, traceErr.Error())
+				}
 			}
 			if execution.Outcome != evaluation.AdapterOutcomePass {
 				return fail(execution.Outcome, execution.Reason)
@@ -241,6 +244,7 @@ func runBacktestCase(name string, runNumber int, directory, mode, modelOutputs, 
 			}
 			review = execution.Response.Conclusion
 			review["model"] = evaluation.AdapterModelMap(execution.Response.Model)
+			review["cost"] = evaluation.AdapterCostMap(execution.Response.Cost)
 		} else {
 			if mode == "offline" {
 				review, err = readBacktestObject(filepath.Join(modelOutputs, name), "review.json")
@@ -251,7 +255,48 @@ func runBacktestCase(name string, runNumber int, directory, mode, modelOutputs, 
 				return fail(evaluation.AdapterOutcomePartial, err.Error())
 			}
 		}
-		final, err = SubmitReview(contracts.String(first, "run_id"), review, repo)
+		advisorCalls := stripAdvisorHarnessCalls(review["harness_calls"])
+		if mode == "real" {
+			advisorCall, advisorExecution, advisorErr := runGateAdvisor(
+				repo, record, runner, runnerArgs, timeout,
+				gateAdvisorPolicyFromRequest(request), copyAdvisorPrimary(review),
+			)
+			if advisorErr != nil {
+				return fail(evaluation.AdapterOutcomeNotRun, "独立 Advisor 执行失败："+advisorErr.Error())
+			}
+			if advisorCall != nil {
+				advisorCalls = append(advisorCalls, advisorCall)
+				result.AdvisorDurationMS = advisorExecution.DurationMS
+			}
+			if advisorExecution.Response.Cost.Currency != "" ||
+				advisorExecution.Response.Cost.Amount != 0 ||
+				advisorExecution.Response.Cost.Source != "" ||
+				advisorExecution.Response.Cost.Usage != nil {
+				if result.Cost == nil {
+					cost := advisorExecution.Response.Cost
+					result.Cost = &cost
+				} else {
+					combined, combineErr := evaluation.CombineAdapterCosts(
+						*result.Cost, advisorExecution.Response.Cost,
+					)
+					if combineErr != nil {
+						return fail(evaluation.AdapterOutcomePartial, combineErr.Error())
+					}
+					result.Cost = &combined
+				}
+			}
+			if result.Cost != nil {
+				review["cost"] = evaluation.AdapterCostMap(*result.Cost)
+			}
+		}
+		review["harness_calls"] = advisorCalls
+		if mode == "real" {
+			final, err = SubmitReview(contracts.String(first, "run_id"), review, repo)
+		} else {
+			final, err = submitReview(
+				contracts.String(first, "run_id"), review, repo, false,
+			)
+		}
 		if err != nil {
 			if contracts.IsIntegrityError(err) {
 				return fail(evaluation.AdapterOutcomeNotRun, err.Error())
@@ -262,6 +307,10 @@ func runBacktestCase(name string, runNumber int, directory, mode, modelOutputs, 
 	result.Advisor = evaluation.ParseBacktestAdvisorResult(
 		final["advisor"], final["harness_calls"],
 	)
+	if result.Outcome == evaluation.AdapterOutcomePass &&
+		contracts.String(final, "status") == "PARTIAL" {
+		result.Outcome = evaluation.AdapterOutcomePartial
+	}
 	result.ActualStatus = contracts.String(final, "status")
 	result.StatusCorrect = result.ActualStatus == config.Expect.Status
 	if !result.StatusCorrect {
@@ -366,7 +415,7 @@ func runBacktestCase(name string, runNumber int, directory, mode, modelOutputs, 
 		}
 	}
 	result.GraderDurationMS = graderExecution.DurationMS
-	result.DurationMS = result.AgentDurationMS + result.GraderDurationMS
+	result.DurationMS = result.AgentDurationMS + result.AdvisorDurationMS + result.GraderDurationMS
 	graderModel := graderExecution.Response.Model
 	result.GraderModel = &graderModel
 	result.GraderEvidenceRefs = append([]string{}, graderExecution.Response.EvidenceRefs...)
@@ -386,7 +435,12 @@ func runBacktestCase(name string, runNumber int, directory, mode, modelOutputs, 
 		}
 		result.Cost = &combined
 	}
-	if config.BudgetUSD != nil && result.Cost != nil {
+	result.CaseBudgetUSD = config.BudgetUSD
+	if config.BudgetUSD != nil && result.Cost != nil &&
+		(mode == "real" || result.Cost.CostKnown()) &&
+		(mode != "real" || !evaluation.ExemptCaseUSDBudgetForTrustedRunner(
+			result.Cost, suiteBudgetUSD, suiteBudgetTokens,
+		)) {
 		exceeded, budgetErr := evaluation.CheckBacktestCaseBudget(*result.Cost, config.BudgetUSD)
 		if budgetErr != nil {
 			return fail(evaluation.AdapterOutcomePartial, budgetErr.Error())

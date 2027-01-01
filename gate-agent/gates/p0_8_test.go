@@ -28,7 +28,7 @@ func slowUnitCommand(fixture *gateFixture, delay float64) string {
 	return fixture.command("unittest-slow", strconv.FormatFloat(delay, 'f', -1, 64))
 }
 
-func TestScriptGatesRunConcurrentlyWithIndependentDeadlines(t *testing.T) {
+func TestScriptGatesRunConcurrentlyWithIsolation(t *testing.T) {
 	t.Run("intervals overlap", func(t *testing.T) {
 		fixture := newGateFixtureWith(t, func(item *gateFixture) {
 			item.registry(
@@ -75,7 +75,7 @@ func TestScriptGatesRunConcurrentlyWithIndependentDeadlines(t *testing.T) {
 	t.Run("one gate timeout does not delay another", func(t *testing.T) {
 		fixture := newGateFixtureWith(t, func(item *gateFixture) {
 			item.registry(item.command("sleep", "30"), slowUnitCommand(item, 0.3), map[string]any{
-				"timeouts": map[string]any{"gate_seconds": 2, "run_seconds": 10},
+				"timeouts": map[string]any{"gate_seconds": 8, "run_seconds": 30},
 			})
 		})
 		fixture.goodChange()
@@ -112,6 +112,20 @@ func TestScriptGatesRunConcurrentlyWithIndependentDeadlines(t *testing.T) {
 			t.Fatalf("整体截止原因缺失：%v", result["gates"])
 		}
 	})
+}
+
+func TestGateJobDeadlineScheduling(t *testing.T) {
+	now := time.Date(2027, time.January, 1, 12, 0, 0, 0, time.UTC)
+	overall := now.Add(20 * time.Second)
+	short := gateJobDeadline(now, 3, overall)
+	long := gateJobDeadline(now, 8, overall)
+	if !short.Equal(now.Add(3*time.Second)) || !long.Equal(now.Add(8*time.Second)) {
+		t.Fatalf("per-Gate deadline 未独立计算：short=%s long=%s", short, long)
+	}
+	capped := gateJobDeadline(now, 30, overall)
+	if !capped.Equal(overall) {
+		t.Fatalf("Gate deadline 未受整体 deadline 截断：got=%s want=%s", capped, overall)
+	}
 }
 
 func gateReason(t *testing.T, repo string, result map[string]any, gateID string) string {

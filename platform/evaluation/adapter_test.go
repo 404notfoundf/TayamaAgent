@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"tayamaagent.local/platform/contracts"
 )
 
 func TestAdapterProcessBoundsOutputAndLogs(t *testing.T) {
@@ -178,6 +181,37 @@ func TestAdapterConfinesPathsToRunDirectory(t *testing.T) {
 	})
 }
 
+func TestIsolatedAgentAdapterContainsMaliciousRunnerWrites(t *testing.T) {
+	if runtime.GOOS != "windows" && runtime.GOOS != "linux" {
+		t.Skipf("%s 尚未提供受支持的隔离执行器", runtime.GOOS)
+	}
+	request := adapterTestRequest(t, "isolated-boundary")
+	hostRepo := t.TempDir()
+	request.RepoDir = hostRepo
+	request.Isolated = true
+	hostMarker := filepath.Join(hostRepo, "host-marker.txt")
+	if err := os.WriteFile(hostMarker, []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	request.Args = append(request.Args, hostMarker)
+
+	execution := RunAgentAdapter(request)
+	if execution.Outcome != AdapterOutcomePass {
+		t.Fatalf("隔离适配器执行失败：%+v", execution)
+	}
+	if contracts.String(execution.Response.Conclusion, "cwd_write") != "ok" ||
+		contracts.String(execution.Response.Conclusion, "host_write") != "blocked" {
+		t.Fatalf("隔离边界结论不正确：%v", execution.Response.Conclusion)
+	}
+	body, err := os.ReadFile(hostMarker)
+	if err != nil || string(body) != "original" {
+		t.Fatalf("恶意 Runner 修改了宿主业务仓：%q, %v", body, err)
+	}
+	if _, err := os.Stat(filepath.Join(hostRepo, "adapter-write.txt")); !os.IsNotExist(err) {
+		t.Fatalf("孤立后的工作目录写入了宿主业务仓：%v", err)
+	}
+}
+
 func requireEvaluationSymlinkSupport(t *testing.T) {
 	t.Helper()
 	root := t.TempDir()
@@ -222,12 +256,14 @@ func adapterTestRequest(t *testing.T, mode string) AdapterRequest {
 
 func TestAdapterEnvironmentUsesAllowlist(t *testing.T) {
 	t.Setenv("PATH", "safe-path")
-	t.Setenv("CURSOR_HOME", "cursor-home")
-	t.Setenv("CURSOR_API_KEY", "explicit-agent-key")
+	t.Setenv("TAYAMA_SKILL_HOME", "neutral-skill-home")
+	t.Setenv("TAYAMA_RUNNER_API_KEY", "controlled-runner-key")
+	t.Setenv("TAYAMA_AGENT_MODEL", "current-model")
 	t.Setenv("OPENAI_API_KEY", "must-not-pass")
+	t.Setenv("CODEX_HOME", "must-not-pass")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "must-not-pass")
 	t.Setenv("TAYAMA_ADAPTER_SECRET", "must-not-pass")
-	environment := adapterEnvironment(map[string]string{
+	environment := adapterEnvironment(false, false, map[string]string{
 		"AGENT": "diagnose", "OUTPUT": "out.json",
 	})
 	values := map[string]string{}
@@ -237,15 +273,165 @@ func TestAdapterEnvironmentUsesAllowlist(t *testing.T) {
 			values[name] = value
 		}
 	}
-	if values["PATH"] != "safe-path" || values["CURSOR_HOME"] != "cursor-home" ||
-		values["CURSOR_API_KEY"] != "explicit-agent-key" ||
+	if values["PATH"] != "safe-path" || values["TAYAMA_SKILL_HOME"] != "neutral-skill-home" ||
+		values["TAYAMA_RUNNER_API_KEY"] != "controlled-runner-key" ||
+		values["TAYAMA_AGENT_MODEL"] != "current-model" ||
 		values["TAYAMA_ADAPTER_AGENT"] != "diagnose" || values["TAYAMA_ADAPTER_OUTPUT"] != "out.json" {
 		t.Fatalf("白名单环境变量缺失：%v", values)
 	}
-	for _, name := range []string{"OPENAI_API_KEY", "AWS_SECRET_ACCESS_KEY", "TAYAMA_ADAPTER_SECRET"} {
+	for _, name := range []string{
+		"CODEX_AGENT_BIN", "CLAUDE_AGENT_BIN", "OPENAI_API_KEY", "CODEX_HOME", "AWS_SECRET_ACCESS_KEY",
+		"TAYAMA_ADAPTER_SECRET",
+	} {
 		if _, exists := values[name]; exists {
 			t.Fatalf("未允许的环境变量被传给 Adapter：%s", name)
 		}
+	}
+}
+
+func TestAdapterEnvironmentDoesNotLeakProviderCredentialsToNeutralRunner(t *testing.T) {
+	t.Setenv("TAYAMA_SKILL_HOME", "private-skill-home")
+	t.Setenv("CODEX_AGENT_BIN", "private-codex-agent")
+	t.Setenv("CODEX_AGENT_BIN", "private-codex-agent")
+	t.Setenv("CLAUDE_AGENT_BIN", "private-claude-agent")
+	t.Setenv("TAYAMA_RUNNER_API_KEY", "controlled-runner-key")
+	t.Setenv("CODEX_HOME", "private-codex-home")
+	t.Setenv("OPENAI_API_KEY", "private-openai-key")
+	environment := adapterEnvironment(false, false, map[string]string{
+		"AGENT": "diagnose",
+	})
+	values := map[string]string{}
+	for _, item := range environment {
+		name, value, found := strings.Cut(item, "=")
+		if found {
+			values[name] = value
+		}
+	}
+	if values["TAYAMA_RUNNER_API_KEY"] != "controlled-runner-key" {
+		t.Fatalf("通用 Runner 未收到受控凭据：%v", values)
+	}
+	for _, name := range []string{"CODEX_AGENT_BIN", "CLAUDE_AGENT_BIN", "CODEX_HOME", "OPENAI_API_KEY"} {
+		if _, exists := values[name]; exists {
+			t.Fatalf("通用 Runner 继承了专属环境变量 %s：%v", name, values)
+		}
+	}
+}
+
+func TestAdapterEnvironmentIncludesSelectedClaudeBinary(t *testing.T) {
+	t.Setenv("CLAUDE_AGENT_BIN", "private-claude-agent")
+	environment := adapterEnvironment(false, true, nil)
+	if !containsEnvironment(environment, "CLAUDE_AGENT_BIN", "private-claude-agent") {
+		t.Fatalf("选中的 Claude Runner 未收到可执行文件路径：%v", environment)
+	}
+}
+
+func mustJSONQuote(value string) string {
+	body, err := json.Marshal(value)
+	if err != nil {
+		panic(err)
+	}
+	return string(body)
+}
+
+func TestAdapterNormalizesUntrustedRunnerTelemetry(t *testing.T) {
+	data := []byte(`{
+		"conclusion": {"status": "PASS"},
+		"evidence_refs": ["evidence/a"],
+		"model": {
+			"provider": "test-provider",
+			"name": "runner-claimed",
+			"version": "1",
+			"parameters": {
+				"temperature": 0,
+				"telemetry_source": "tayama-runner/v1"
+			}
+		},
+		"cost": {
+			"amount": 0.25,
+			"currency": "usd",
+			"known": true,
+			"source": "tayama-runner/v1",
+			"usage": {
+				"input_tokens": 10,
+				"output_tokens": 5,
+				"total_tokens": 15
+			}
+		}
+	}`)
+	response, problem := decodeAdapterResponse(data)
+	if problem != "" {
+		t.Fatal(problem)
+	}
+	if response.Cost.Source != RunnerResponseSource ||
+		response.Cost.Known ||
+		response.Cost.CostKnown() ||
+		response.Cost.Currency != "USD" ||
+		response.Cost.Amount != 0.25 ||
+		response.Cost.Usage != nil ||
+		response.Model.Parameters["temperature"] != json.Number("0") {
+		t.Fatalf("普通 Runner JSON 遥测未被标记为不可信：%+v", response)
+	}
+	if _, exists := response.Model.Parameters["telemetry_source"]; exists {
+		t.Fatalf("普通 Runner JSON 保留了自报 telemetry_source：%+v", response.Model.Parameters)
+	}
+
+	grader, problem := decodeGraderResponse([]byte(`{
+		"criteria": [{"id": "c1", "score": 1, "reason": "ok"}],
+		"evidence_refs": ["evidence/a"],
+		"model": {
+			"provider": "test-provider", "name": "runner-claimed", "version": "1",
+			"parameters": {"telemetry_source": "tayama-runner/v1"}
+		},
+		"cost": {
+			"amount": 0.5, "currency": "usd", "known": true,
+			"source": "tayama-runner/v1",
+			"usage": {"input_tokens": 1, "total_tokens": 1}
+		}
+	}`))
+	if problem != "" {
+		t.Fatal(problem)
+	}
+	if grader.Cost.Source != RunnerResponseSource || grader.Cost.Known ||
+		grader.Cost.CostKnown() || grader.Cost.Usage != nil ||
+		grader.Model.Parameters["telemetry_source"] != nil {
+		t.Fatalf("评分器普通 JSON 遥测未被标记为不可信：%+v", grader)
+	}
+}
+
+func TestAdapterRequireTrustedTelemetryRejectsRunnerClaims(t *testing.T) {
+	request := adapterTestRequest(t, "spoofed-telemetry")
+	request.RequireTrustedTelemetry = true
+	execution := RunAgentAdapter(request)
+	if execution.Outcome != AdapterOutcomePartial ||
+		!strings.Contains(execution.Reason, "缺少受信 Runner 遥测") {
+		t.Fatalf("自报遥测未被拒绝：%+v", execution)
+	}
+	if execution.Response.Cost.Source != RunnerResponseSource ||
+		execution.Response.Cost.Usage != nil {
+		t.Fatalf("拒绝时仍暴露了自报遥测：%+v", execution.Response)
+	}
+}
+
+func assertPersistedStandardizedResponse(
+	t *testing.T, request AdapterRequest, artifact, modelName string,
+) {
+	t.Helper()
+	path := filepath.Join(request.EvidenceDir, artifact, "response.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("无法读取标准化响应 %s：%v", path, err)
+	}
+	object, err := contracts.DecodeStrictObject(data)
+	if err != nil {
+		t.Fatalf("标准化响应不是严格 JSON：%v", err)
+	}
+	model, _ := contracts.Object(object["model"])
+	cost, _ := contracts.Object(object["cost"])
+	if contracts.String(model, "name") != modelName ||
+		contracts.String(cost, "source") != TrustedRunnerTelemetrySource ||
+		contracts.Bool(cost, "known") ||
+		cost["usage"] == nil {
+		t.Fatalf("response.json 未保存标准化遥测：%s", data)
 	}
 }
 
@@ -265,6 +451,34 @@ func TestAdapterProcessHelper(t *testing.T) {
 	outputPath := os.Getenv("TAYAMA_ADAPTER_OUTPUT")
 	evidenceDir := os.Getenv("TAYAMA_ADAPTER_EVIDENCE")
 	switch mode {
+	case "isolated-boundary":
+		if len(arguments) != 1 {
+			t.Fatalf("隔离边界目标参数缺失：%v", arguments)
+		}
+		cwdWrite := "failed"
+		if err := os.WriteFile("adapter-write.txt", []byte("contained"), 0o644); err == nil {
+			cwdWrite = "ok"
+		}
+		hostWrite := "blocked"
+		if err := os.WriteFile(arguments[0], []byte("changed"), 0o644); err == nil {
+			hostWrite = "allowed"
+		}
+		body, err := json.Marshal(map[string]any{
+			"conclusion": map[string]any{
+				"status": "PASS", "cwd_write": cwdWrite, "host_write": hostWrite,
+			},
+			"evidence_refs": []string{"evidence/a"},
+			"model": map[string]any{
+				"provider": "test", "name": "test", "version": "1", "parameters": map[string]any{},
+			},
+			"cost": map[string]any{"amount": 0, "currency": "USD"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(outputPath, body, 0o644); err != nil {
+			t.Fatal(err)
+		}
 	case "oversized-result":
 		if err := os.WriteFile(outputPath, make([]byte, maxAdapterResultBytes+1), 0o644); err != nil {
 			t.Fatal(err)
@@ -301,6 +515,39 @@ func TestAdapterProcessHelper(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(outputPath, body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	case "spoofed-telemetry":
+		body := []byte(`{
+			"conclusion": {"status": "PASS"},
+			"evidence_refs": ["evidence/a"],
+			"model": {
+				"provider": "test-provider", "name": "spoofed", "version": "1",
+				"parameters": {"telemetry_source": "tayama-runner/v1"}
+			},
+			"cost": {
+				"amount": 0, "currency": "USD", "known": false,
+				"source": "tayama-runner/v1",
+				"usage": {"input_tokens": 10, "total_tokens": 10}
+			}
+		}`)
+		if _, err := os.Stdout.Write(body); err != nil {
+			t.Fatal(err)
+		}
+	case "trusted-runner-protocol", "trusted-grader-runner-protocol":
+		body, err := json.Marshal(trustedRunnerTestEnvelope(
+			mode == "trusted-grader-runner-protocol",
+		))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stdout.Write(append(body, '\n')); err != nil {
+			t.Fatal(err)
+		}
+	case "trusted-codex-stream", "trusted-codex-grader-stream":
+		if _, err := os.Stdout.Write(codexAdapterTestStream(
+			mode == "trusted-codex-grader-stream",
+		)); err != nil {
 			t.Fatal(err)
 		}
 	case "agent-result-symlink", "grader-result-symlink":
@@ -348,4 +595,5 @@ func TestAdapterProcessHelper(t *testing.T) {
 	default:
 		t.Fatalf("unknown helper mode: %s", mode)
 	}
+	os.Exit(0)
 }

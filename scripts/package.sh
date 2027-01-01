@@ -48,8 +48,8 @@ sha256_of() {
     fi
 }
 
-diagnose_skill_hash=$(sha256_of "$ROOT/diagnose-agent/.cursor/skills/diagnose-agent/SKILL.md")
-gate_skill_hash=$(sha256_of "$ROOT/gate-agent/.cursor/skills/gate-agent/SKILL.md")
+diagnose_skill_hash=$(sha256_of "$ROOT/diagnose-agent/skills/diagnose-agent/SKILL.md")
+gate_skill_hash=$(sha256_of "$ROOT/gate-agent/skills/gate-agent/SKILL.md")
 
 restore_environment() {
     if [ -n "$previous_goos" ]; then export GOOS="$previous_goos"; else unset GOOS; fi
@@ -81,8 +81,8 @@ for target in $TARGETS; do
         -ldflags "-s -w -X main.version=$VERSION" \
         -o "$stage/tayama-workflow$suffix" ./cmd/tayama-workflow)
     mkdir -p "$stage/skills"
-    cp -R "$ROOT/diagnose-agent/.cursor/skills/diagnose-agent" "$stage/skills/diagnose-agent"
-    cp -R "$ROOT/gate-agent/.cursor/skills/gate-agent" "$stage/skills/gate-agent"
+    cp -R "$ROOT/diagnose-agent/skills/diagnose-agent" "$stage/skills/diagnose-agent"
+    cp -R "$ROOT/gate-agent/skills/gate-agent" "$stage/skills/gate-agent"
     cp "$ROOT/docs/install.md" "$stage/INSTALL.md"
     mkdir -p "$stage/docs" "$stage/github-actions"
     cp "$ROOT/docs/github-actions.md" "$stage/docs/github-actions.md"
@@ -94,11 +94,13 @@ for target in $TARGETS; do
 
     if [ "$GOOS" = "windows" ]; then
         cp "$ROOT/scripts/install.ps1" "$stage/install.ps1"
-        cp "$ROOT/scripts/runner-cursor.ps1" "$stage/runner-cursor.ps1"
+        cp "$ROOT/scripts/runner-codex.ps1" "$stage/runner-codex.ps1"
+        cp "$ROOT/scripts/runner-claude.ps1" "$stage/runner-claude.ps1"
         assert_staged_file "$stage/tayama-diagnose.exe" "tayama-diagnose.exe" "$target"
         assert_staged_file "$stage/tayama-gate.exe" "tayama-gate.exe" "$target"
         assert_staged_file "$stage/tayama-workflow.exe" "tayama-workflow.exe" "$target"
-        assert_staged_file "$stage/runner-cursor.ps1" "runner-cursor.ps1" "$target"
+        assert_staged_file "$stage/runner-codex.ps1" "runner-codex.ps1" "$target"
+        assert_staged_file "$stage/runner-claude.ps1" "runner-claude.ps1" "$target"
         assert_staged_file "$stage/install.ps1" "install.ps1" "$target"
         assert_staged_file "$stage/skills/diagnose-agent/SKILL.md" "skills/diagnose-agent/SKILL.md" "$target"
         assert_staged_file "$stage/skills/gate-agent/SKILL.md" "skills/gate-agent/SKILL.md" "$target"
@@ -116,13 +118,16 @@ for target in $TARGETS; do
         (cd "$stage" && zip -qr "$archive" .)
     else
         cp "$ROOT/scripts/install.sh" "$stage/install.sh"
-        cp "$ROOT/scripts/runner-cursor.sh" "$stage/runner-cursor.sh"
+        cp "$ROOT/scripts/runner-codex.sh" "$stage/runner-codex.sh"
+        cp "$ROOT/scripts/runner-claude.sh" "$stage/runner-claude.sh"
         chmod +x "$stage/install.sh"
-        chmod +x "$stage/runner-cursor.sh"
+        chmod +x "$stage/runner-codex.sh"
+        chmod +x "$stage/runner-claude.sh"
         assert_staged_file "$stage/tayama-diagnose" "tayama-diagnose" "$target"
         assert_staged_file "$stage/tayama-gate" "tayama-gate" "$target"
         assert_staged_file "$stage/tayama-workflow" "tayama-workflow" "$target"
-        assert_staged_file "$stage/runner-cursor.sh" "runner-cursor.sh" "$target"
+        assert_staged_file "$stage/runner-codex.sh" "runner-codex.sh" "$target"
+        assert_staged_file "$stage/runner-claude.sh" "runner-claude.sh" "$target"
         assert_staged_file "$stage/install.sh" "install.sh" "$target"
         assert_staged_file "$stage/skills/diagnose-agent/SKILL.md" "skills/diagnose-agent/SKILL.md" "$target"
         assert_staged_file "$stage/skills/gate-agent/SKILL.md" "skills/gate-agent/SKILL.md" "$target"
