@@ -68,7 +68,7 @@ func testCommand(t *testing.T) string {
 func installTestHarnessSkills(t *testing.T, names ...string) {
 	t.Helper()
 	root := t.TempDir()
-	t.Setenv("CURSOR_HOME", root)
+	t.Setenv("TAYAMA_SKILL_HOME", root)
 	for _, name := range names {
 		path := filepath.Join(root, "skills", name, "SKILL.md")
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -82,7 +82,7 @@ func installTestHarnessSkills(t *testing.T, names ...string) {
 
 func testHarnessVersion(t *testing.T, name string) string {
 	t.Helper()
-	path := filepath.Join(os.Getenv("CURSOR_HOME"), "skills", name, "SKILL.md")
+	path := filepath.Join(os.Getenv("TAYAMA_SKILL_HOME"), "skills", name, "SKILL.md")
 	digest, err := contracts.FileSHA256(path)
 	if err != nil {
 		t.Fatalf("read test Harness Skill %s: %v", name, err)

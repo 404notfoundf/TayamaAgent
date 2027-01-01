@@ -792,9 +792,9 @@ func submitUpdate(
 	}
 	for _, ref := range []string{
 		"evidence/advisor/" + evaluation.RunnerTelemetryArtifact,
-		"evidence/advisor/cursor-telemetry.json",
+		"evidence/advisor/runner-telemetry.json",
 		"evidence/adapter/" + evaluation.RunnerTelemetryArtifact,
-		"evidence/adapter/cursor-telemetry.json",
+		"evidence/adapter/runner-telemetry.json",
 	} {
 		if record.HasEvidence(ref) && !containsStringRef(evidenceRefs, ref) {
 			evidenceRefs = append(evidenceRefs, ref)

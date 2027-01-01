@@ -54,7 +54,7 @@ tayama-diagnose prune --repo-root <业务仓> --keep 20 [--max-age-days 30] [--m
 
 版本的当前契约是对应可信 Harness `SKILL.md` 文件内容的 `sha256:<64 位小写十六进制>`，平台执行账本位于 `evidence/harness/platform.json`。程序统一脱敏，保存产物、响应摘要、模型、耗时和成本，并在 `evidence/harness/calls.json` 与 `trace.jsonl` 中记录最终产物引用、内容哈希与版本。
 
-平台从 `TAYAMA_SKILL_HOME`、本次运行注入的受信 Skill 根目录以及兼容的用户级 Cursor、Agents、Codex Skill 目录查找普通文件，不读取业务仓 `.cursor/skills` 或 `.agents/skills`。找不到 Skill、摘要不匹配、平台执行失败或账本被篡改时，正式诊断保持 `PARTIAL`。
+平台从 `TAYAMA_SKILL_HOME`、本次运行注入的受信 Skill 根目录以及用户级 Agents、Codex Skill 目录查找普通文件，不读取业务仓 `.cursor/skills` 或 `.agents/skills`。找不到 Skill、摘要不匹配、平台执行失败或账本被篡改时，正式诊断保持 `PARTIAL`。
 
 根因 Advisor 默认关闭。只有结论为 `likely`，或 `root_cause.evidence_conflicts` 列出至少两份属于本次运行且相互冲突的证据时，平台才启动独立隔离 Runner 再执行一次 `diagnosing-bugs`，并把平台记录写入 `evidence/advisor/result.json`。主模型不能自行声明 Advisor 完成。结果卡和 `result.json` 的 `advisor` 汇总触发原因、状态、调用次数与耗时，明确标注它只影响人工判断，不会自动修改根因结论或把 `likely` 升级为 `confirmed`。未触发时不会承担额外调用。顶层 `cost` 会合并主诊断、平台 Harness 与 Advisor 的实测成本，并保留或去重组合遥测来源。
 
@@ -66,7 +66,7 @@ tayama-diagnose prune --repo-root <业务仓> --keep 20 [--max-age-days 30] [--m
 
 `case` 会直接复制反馈对应的固定证据和 Trace，写入 `feedback.json`、`origin.json` 和带人工期望的完整 `case.yml`。无需再复制证据目录或补写期望。`backtest` 随后会启动真实 Agent 执行器，把固定 Case、采集证据和当前 Skill 交给模型重新得出结论。使用 `--baseline` 可以比较两次报告中的修复项和回归项。
 
-真实模式必须配置 `--runner` 或 `TAYAMA_AGENT_RUNNER`，并由独立的评分步骤检查人工确认的期望答案和 rubric。评分器默认使用同一个执行器，可用 `--grader`、`--grader-arg` 或 `TAYAMA_GRADER_RUNNER` 改配。执行器从标准输入读取提示词，在工作目录中运行模型，并把 `tayama-runner/v1` 封包、Codex JSONL 或兼容的 Cursor `stream-json` 写到标准输出，由宿主捕获为可信结果。隔离模式会提供 `TAYAMA_ADAPTER_REPO`、`TAYAMA_ADAPTER_EVIDENCE`、`TAYAMA_ADAPTER_PROMPT` 和 `TAYAMA_ADAPTER_SKILL`，不再提供可写的 `TAYAMA_ADAPTER_OUTPUT`。发布包提供 `tayama-codex-runner` 与可选的 `tayama-cursor-runner`；前者要求固定模型和可用的 Codex CLI，后者仅适用于 Cursor。
+真实模式必须配置 `--runner` 或 `TAYAMA_AGENT_RUNNER`，并由独立的评分步骤检查人工确认的期望答案和 rubric。评分器默认使用同一个执行器，可用 `--grader`、`--grader-arg` 或 `TAYAMA_GRADER_RUNNER` 改配。执行器从标准输入读取提示词，在工作目录中运行模型，并把 `tayama-runner/v1` 封包、Codex JSONL 写到标准输出，由宿主捕获为可信结果。隔离模式会提供 `TAYAMA_ADAPTER_REPO`、`TAYAMA_ADAPTER_EVIDENCE`、`TAYAMA_ADAPTER_PROMPT` 和 `TAYAMA_ADAPTER_SKILL`，不再提供可写的 `TAYAMA_ADAPTER_OUTPUT`。发布包提供 `tayama-codex-runner` 和 `tayama-claude-runner`，也支持自定义 Runner。
 
 Windows 安装后：
 
@@ -85,11 +85,11 @@ tayama-diagnose backtest --cases-dir <Case目录> \
 
 不同宿主版本如果参数不同，可替换包装脚本，只要转发标准输入并把结构化结果写到标准输出。非可信兼容模式仍可从 `TAYAMA_ADAPTER_OUTPUT` 读取旧 Runner 的文件结果。Prompt 已内嵌指定版本的 `SKILL.md`，自动定位不到时用 `--skill-file` 指定。
 
-随包 Codex Runner 必须显式传入 `TAYAMA_RUNNER_API_KEY`。它只在临时 `CODEX_HOME` 中登录，登录后删除宿主凭据环境变量，不隐式读取 `~/.codex`；自定义 Runner 可接收 `TAYAMA_RUNNER_API_KEY` 及调用者显式提供的 `TAYAMA_RUNNER_*` 配置，必要时用 `TAYAMA_RUNNER_BIN` 或 `CODEX_AGENT_BIN` 指定由隔离器只读挂载的 CLI 可执行文件。Codex 和 Cursor 都是可选适配器，不是平台前置条件。
+随包 Codex Runner 必须显式传入 `TAYAMA_RUNNER_API_KEY`。它只在临时 `CODEX_HOME` 中登录，登录后删除宿主凭据环境变量，不隐式读取 `~/.codex`；自定义 Runner 可接收 `TAYAMA_RUNNER_API_KEY` 及调用者显式提供的 `TAYAMA_RUNNER_*` 配置，必要时用 `TAYAMA_RUNNER_BIN` 或 `CODEX_AGENT_BIN` 指定由隔离器只读挂载的 CLI 可执行文件。Codex、Claude 和自定义 Runner 都是可选执行器，不是平台前置条件。
 
 可信模式的宿主 stdout 最多接收 16 MiB 原始 Runner 输出，stderr 运行日志保留末尾 1 MiB；任一需要作为可信结果的标准输出被截断都记为 `PARTIAL`。只有非可信兼容模式才回退读取最多 4 MiB 的旧结果文件。
 
-每个 Case 的 `case.yml` 保存来源、预算、允许状态、人工确认的期望答案和版本化 rubric。真实 Case 必须标记 `provenance: real`，写明可追溯的 `origin` 信息，并保留对应回放包和 `origin.json`。`budget_usd` 是历史 Case 契约中的美元预算字段。对提供可信 `tayama-runner/v1` 或兼容 Cursor `stream-json` 正 Token/工具/模型遥测但没有可信美元计价的真实结果，只有本次 suite 显式配置正 `--budget-tokens` 时才跳过该 Case 级美元预算；没有 Token 预算时仍记 `PARTIAL`，显式 `--budget` 或全局美元预算也仍拒绝未知成本：
+每个 Case 的 `case.yml` 保存来源、预算、允许状态、人工确认的期望答案和版本化 rubric。真实 Case 必须标记 `provenance: real`，写明可追溯的 `origin` 信息，并保留对应回放包和 `origin.json`。`budget_usd` 是历史 Case 契约中的美元预算字段。对提供可信 Runner 遥测但没有可信美元计价的真实结果，只有本次 suite 显式配置正 `--budget-tokens` 时才跳过该 Case 级美元预算；没有 Token 预算时仍记 `PARTIAL`，显式 `--budget` 或全局美元预算也仍拒绝未知成本：
 
 ```yaml
 provenance: real

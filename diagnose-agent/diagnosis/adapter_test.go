@@ -112,9 +112,9 @@ func TestDiagnosisAdapterHelper(t *testing.T) {
   },
   "evidence_refs": ["evidence/command.log", "evidence/source/tests/test_price.py.txt"],
   "model": {"provider": "test", "name": "diagnose-primary-harness", "version": "1", "parameters": {}},
-  "cost": {"amount": 0.05, "currency": "USD", "source": "cursor-cli-stream-json"}
+  "cost": {"amount": 0.05, "currency": "USD", "source": "runner-telemetry"}
 }`)
-		if writeCursorDiagnosisFixture(os.Getenv("TAYAMA_ADAPTER_OUTPUT"), body) != nil {
+		if writeDiagnosisRunnerFixture(os.Getenv("TAYAMA_ADAPTER_OUTPUT"), body) != nil {
 			os.Exit(2)
 		}
 		os.Exit(0)
@@ -133,7 +133,7 @@ func TestDiagnosisAdapterHelper(t *testing.T) {
 	} else if !strings.Contains(string(prompt), arguments[2]) {
 		os.Exit(3)
 	}
-	if err := writeCursorDiagnosisFixture(os.Getenv("TAYAMA_ADAPTER_OUTPUT"), output); err != nil {
+	if err := writeDiagnosisRunnerFixture(os.Getenv("TAYAMA_ADAPTER_OUTPUT"), output); err != nil {
 		os.Exit(2)
 	}
 	for _, argument := range arguments[3:] {
@@ -147,7 +147,7 @@ func TestDiagnosisAdapterHelper(t *testing.T) {
 	os.Exit(0)
 }
 
-func writeCursorDiagnosisFixture(path string, response []byte) error {
+func writeDiagnosisRunnerFixture(path string, response []byte) error {
 	value := map[string]any{}
 	if err := json.Unmarshal(response, &value); err != nil {
 		return err
@@ -161,48 +161,48 @@ func writeCursorDiagnosisFixture(path string, response []byte) error {
 	}
 	modelName := text("name", "diagnose-test-model")
 	modelVersion := text("version", "1")
-	modelProvider := text("provider", "cursor")
+	modelProvider := text("provider", "runner")
 	modelParameters := map[string]any{}
 	if parameters, ok := model["parameters"].(map[string]any); ok {
 		for key, item := range parameters {
 			modelParameters[key] = item
 		}
 	}
-	events := []any{
-		map[string]any{
-			"type": "system", "subtype": "init",
-			"session_id": "diagnose-adapter-session",
+	payload := map[string]any{}
+	for key, item := range value {
+		if key != "model" && key != "cost" {
+			payload[key] = item
+		}
+	}
+	envelope := map[string]any{
+		"protocol": "tayama-runner/v1", "status": "success", "payload": payload,
+		"telemetry": map[string]any{
+			"adapter": "test-runner", "session_id": "diagnose-adapter-session",
+			"request_id": "diagnose-adapter-request", "duration_ms": 12, "turns": 1,
 			"model": map[string]any{
 				"provider": modelProvider, "name": modelName,
 				"version": modelVersion, "parameters": modelParameters,
 			},
-		},
-		map[string]any{
-			"type": "result", "subtype": "success", "is_error": false,
-			"duration_ms": 12,
-			"session_id":  "diagnose-adapter-session",
-			"request_id":  "diagnose-adapter-request",
-			"result":      string(response),
 			"usage": map[string]any{
-				"inputTokens": 8, "outputTokens": 2,
-				"cacheReadTokens": 0, "cacheWriteTokens": 0,
+				"input_tokens": 8, "output_tokens": 2, "cache_read_tokens": 0,
+				"cache_write_tokens": 0, "reasoning_tokens": 0, "total_tokens": 10,
 			},
+			"tool_calls": []any{},
+			"cost":       map[string]any{"amount": 0, "currency": "USD", "known": false},
 		},
 	}
-	var output strings.Builder
-	for _, event := range events {
-		body, err := json.Marshal(event)
-		if err != nil {
-			return err
-		}
-		output.Write(body)
-		output.WriteByte('\n')
+	if _, exists := value["model"]; !exists {
+		delete(envelope["telemetry"].(map[string]any), "model")
 	}
-	if path == "" {
-		_, err := os.Stdout.Write([]byte(output.String()))
+	output, err := json.Marshal(envelope)
+	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(output.String()), 0o644)
+	if path == "" {
+		_, err = os.Stdout.Write(output)
+		return err
+	}
+	return os.WriteFile(path, output, 0o644)
 }
 
 func diagnosisAdapterResponse(t *testing.T) map[string]any {
@@ -232,7 +232,7 @@ func diagnosisAdapterResponse(t *testing.T) map[string]any {
 			"parameters": map[string]any{"temperature": 0},
 		},
 		"cost": map[string]any{
-			"amount": 0.25, "currency": "USD", "source": "cursor-cli-stream-json",
+			"amount": 0.25, "currency": "USD", "source": "runner-telemetry",
 		},
 	}
 }
@@ -329,11 +329,11 @@ func TestAnalyzeAgentRunsPlatformHarnessAndAdvisor(t *testing.T) {
 	}
 	cost, _ := contracts.Object(result["cost"])
 	if amount, ok := contracts.Float(cost["amount"]); !ok || amount != 0 {
-		t.Fatalf("Cursor 未提供的美元成本必须保持为 0：%v", result["cost"])
+		t.Fatalf("Runner 未提供的美元成本必须保持为 0：%v", result["cost"])
 	}
-	if contracts.String(cost, "source") != "cursor-cli-stream-json" ||
+	if contracts.String(cost, "source") != evaluation.TrustedRunnerTelemetrySource ||
 		contracts.Bool(cost, "known") {
-		t.Fatalf("正式诊断成本必须标记为未知 Cursor 遥测：%v", result["cost"])
+		t.Fatalf("正式诊断成本必须标记为未知 Runner 遥测：%v", result["cost"])
 	}
 	if len(contracts.Objects(result["harness_calls"])) != 2 {
 		t.Fatalf("正式诊断应记录平台主 Harness 与 Advisor：%v", result["harness_calls"])
@@ -440,12 +440,13 @@ func TestRealDiagnosisBacktestFailures(t *testing.T) {
 		delete(response, "model")
 		runner, args := adapterRunner(t, response, "诊断 Agent")
 		report, err := BacktestWithOptions(evaluation.BacktestOptions{
-			CasesDir: cases, Runner: runner, RunnerArgs: args, SkillFile: skill, TimeoutSeconds: 30,
+			CasesDir: cases, Runner: runner, RunnerArgs: args, SkillFile: skill,
+			TimeoutSeconds: 30, BudgetTokens: 10000,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if report.Partial != 3 || report.Passed != 0 {
+		if report.Partial != 1 || report.NotRun != 2 || !report.Aborted || report.Passed != 0 {
 			t.Fatalf("缺少模型契约应为 PARTIAL：%+v", report)
 		}
 	})
@@ -515,7 +516,7 @@ func TestRealDiagnosisBacktestFailures(t *testing.T) {
 		}
 	})
 
-	t.Run("explicit USD budget still rejects trusted Cursor unknown cost", func(t *testing.T) {
+	t.Run("explicit USD budget still rejects Runner unknown cost", func(t *testing.T) {
 		cases, skill := adapterCase(t)
 		runner, args := adapterRunner(t, diagnosisAdapterResponse(t), "诊断 Agent")
 		usdBudget := 1.0
