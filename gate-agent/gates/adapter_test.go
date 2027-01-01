@@ -78,7 +78,7 @@ func gateAdapterResponse() map[string]any {
 			"parameters": map[string]any{"temperature": 0},
 		},
 		"cost": map[string]any{
-			"amount": 0.25, "currency": "USD", "source": "cursor-cli-stream-json",
+			"amount": 0.25, "currency": "USD", "source": "runner-telemetry",
 		},
 	}
 }
@@ -170,12 +170,13 @@ func TestRealGateBacktestFailures(t *testing.T) {
 		delete(response, "cost")
 		runner, args := gateAdapterRunner(t, response, "门禁 Agent")
 		report, err := BacktestWithOptions(evaluation.BacktestOptions{
-			CasesDir: cases, Runner: runner, RunnerArgs: args, SkillFile: skill, TimeoutSeconds: 30,
+			CasesDir: cases, Runner: runner, RunnerArgs: args, SkillFile: skill,
+			TimeoutSeconds: 30, BudgetTokens: 10000,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if report.Partial != 3 || report.Passed != 0 {
+		if report.Partial != 1 || report.NotRun != 2 || !report.Aborted || report.Passed != 0 {
 			t.Fatalf("缺少成本契约应为 PARTIAL：%+v", report)
 		}
 	})
@@ -241,7 +242,7 @@ func TestRealGateBacktestFailures(t *testing.T) {
 		}
 	})
 
-	t.Run("explicit USD budget still rejects trusted Cursor unknown cost", func(t *testing.T) {
+	t.Run("explicit USD budget still rejects Runner unknown cost", func(t *testing.T) {
 		cases, skill := gateAdapterCase(t)
 		runner, args := gateAdapterRunner(t, gateAdapterResponse(), "门禁 Agent")
 		usdBudget := 1.0
@@ -410,11 +411,11 @@ func TestAgentReviewRunsAdapterAndSubmitsFinalAdmission(t *testing.T) {
 	}
 	topCost, _ := contracts.Object(result["cost"])
 	if amount, ok := contracts.Float(topCost["amount"]); !ok || amount != 0 {
-		t.Fatalf("Cursor 未提供的美元成本必须保持为 0：%v", result["cost"])
+		t.Fatalf("Runner 未提供的美元成本必须保持为 0：%v", result["cost"])
 	}
-	if contracts.String(topCost, "source") != "cursor-cli-stream-json" ||
+	if contracts.String(topCost, "source") != evaluation.TrustedRunnerTelemetrySource ||
 		contracts.Bool(topCost, "known") {
-		t.Fatalf("顶层成本必须标记为未知 Cursor 遥测：%v", result["cost"])
+		t.Fatalf("顶层成本必须标记为未知 Runner 遥测：%v", result["cost"])
 	}
 	if len(contracts.Objects(result["harness_calls"])) != 2 {
 		t.Fatalf("最终审查应记录平台主 Harness 与独立 Advisor：%v", result["harness_calls"])

@@ -470,12 +470,12 @@ func finishAdmission(repo string, record agentruntime.RunRecord, extraWarnings [
 	for _, ref := range []string{
 		"evidence/adapter/response.json",
 		"evidence/adapter/" + evaluation.RunnerTelemetryArtifact,
-		"evidence/adapter/cursor-telemetry.json",
+		"evidence/adapter/runner-telemetry.json",
 		"evidence/advisor/result.json",
 		"evidence/advisor/response.json",
 		"evidence/advisor/runner.log",
 		"evidence/advisor/" + evaluation.RunnerTelemetryArtifact,
-		"evidence/advisor/cursor-telemetry.json",
+		"evidence/advisor/runner-telemetry.json",
 	} {
 		if record.HasEvidence(ref) && !containString(evidence, ref) {
 			evidence = append(evidence, ref)

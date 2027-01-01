@@ -102,7 +102,7 @@ gates:
 
 平台 Harness 账本位于 `runs/<run_id>/evidence/harness/platform.json`，每次执行同时保存版本、产物、响应证据摘要、模型、耗时和成本到 `evidence/harness/<skill>/`；最终脱敏调用写入 `evidence/harness/calls.json` 和 `trace.jsonl`。调用版本是可信 `SKILL.md` 内容的 `sha256:<64 位小写十六进制>`。
 
-平台从 `TAYAMA_SKILL_HOME`、本次运行注入的受信 Skill 根目录以及兼容的用户级 Cursor、Agents、Codex Skill 目录查找普通文件，不读取业务仓 `.cursor/skills` 或 `.agents/skills`。找不到 Skill、摘要不一致、平台执行失败或账本被篡改时，正式审查保持 `PARTIAL`；主模型自报的 `harness_calls` 会转入 `model_harness_calls` 并被拒绝。
+平台从 `TAYAMA_SKILL_HOME`、本次运行注入的受信 Skill 根目录以及用户级 Agents、Codex Skill 目录查找普通文件，不读取业务仓 `.cursor/skills` 或 `.agents/skills`。找不到 Skill、摘要不一致、平台执行失败或账本被篡改时，正式审查保持 `PARTIAL`；主模型自报的 `harness_calls` 会转入 `model_harness_calls` 并被拒绝。
 
 门禁 Advisor 默认关闭，只按需给出第二意见。准入增量中的代码或配置文件实际出现事务、幂等、金额或鉴权相关路径、新增行或删除行时，`review-request.json` 会记录命中的触发项；纯文档变更不会仅因出现这些词语而自动触发。用户仍可用 `admission --advisor` 对任意变更显式请求。触发列表非空时由平台启动独立隔离 Runner 执行允许的 `arch-review` 或 `security-audit`，并把执行记录写入 `evidence/advisor/result.json`；主模型不能自行声明 Advisor 完成。结果卡和 `result.json` 的 `advisor` 汇总触发原因、状态、调用次数与耗时，明确标注它不会自动改变准入结论；没有触发条件时不会启动 Advisor。
 
@@ -116,7 +116,7 @@ Advisor 前后比较只有在双方均为真实且可评分回测，数据集、
 
 `case` 会先校验原运行的不可变回放包，再自动恢复 `base/`、复制 `change/` 和删除清单，写入完整 `case.yml`、`feedback.json`、`origin.json` 与 Trace。无需手工重建 `base/` 或 `change/`。`backtest` 随后会启动真实 Agent 执行器，把固定增量、工具结果和当前 Skill 交给模型重新审查。使用 `--baseline` 可以比较两次报告中的修复项、回归项和新增或移除的 Case。
 
-真实模式必须配置 `--runner` 或 `TAYAMA_AGENT_RUNNER`，并由独立的评分步骤检查人工确认的期望答案和 rubric。评分器默认使用同一个执行器，可用 `--grader`、`--grader-arg` 或 `TAYAMA_GRADER_RUNNER` 改配。执行器从标准输入读取提示词，在工作目录中运行模型，并把 `tayama-runner/v1` 封包、Codex JSONL 或兼容的 Cursor `stream-json` 写到标准输出，由宿主捕获为可信结果。隔离模式会提供 `TAYAMA_ADAPTER_REPO`、`TAYAMA_ADAPTER_EVIDENCE`、`TAYAMA_ADAPTER_PROMPT` 和 `TAYAMA_ADAPTER_SKILL`，不再提供可写的 `TAYAMA_ADAPTER_OUTPUT`。发布包提供 `tayama-codex-runner` 与可选的 `tayama-cursor-runner`；前者要求固定模型和可用的 Codex CLI，后者仅适用于 Cursor。
+真实模式必须配置 `--runner` 或 `TAYAMA_AGENT_RUNNER`，并由独立的评分步骤检查人工确认的期望答案和 rubric。评分器默认使用同一个执行器，可用 `--grader`、`--grader-arg` 或 `TAYAMA_GRADER_RUNNER` 改配。执行器从标准输入读取提示词，在工作目录中运行模型，并把 `tayama-runner/v1` 封包、Codex JSONL 写到标准输出，由宿主捕获为可信结果。隔离模式会提供 `TAYAMA_ADAPTER_REPO`、`TAYAMA_ADAPTER_EVIDENCE`、`TAYAMA_ADAPTER_PROMPT` 和 `TAYAMA_ADAPTER_SKILL`，不再提供可写的 `TAYAMA_ADAPTER_OUTPUT`。发布包提供 `tayama-codex-runner` 和 `tayama-claude-runner`，也支持自定义 Runner。
 
 `--advisor` 把本次回测开放为用户显式请求第二意见，并在报告的运行环境中记录该开关。省略时仍按改动内容自动判断是否触发，因此可以对同一高风险 Case 分别运行关闭和显式开启 Advisor 的对照回测。
 
@@ -137,11 +137,11 @@ tayama-gate backtest --cases-dir <Case目录> \
 
 不同宿主版本如果参数不同，可替换包装脚本，只要转发标准输入并把结构化结果写到标准输出。非可信兼容模式仍可从 `TAYAMA_ADAPTER_OUTPUT` 读取旧 Runner 的文件结果。Prompt 已内嵌指定版本的 `SKILL.md`，自动定位不到时用 `--skill-file` 指定。
 
-随包 Codex Runner 必须显式传入 `TAYAMA_RUNNER_API_KEY`。它只在临时 `CODEX_HOME` 中登录，登录后删除宿主凭据环境变量，不隐式读取 `~/.codex`；自定义 Runner 可接收 `TAYAMA_RUNNER_API_KEY` 及调用者显式提供的 `TAYAMA_RUNNER_*` 配置，必要时用 `TAYAMA_RUNNER_BIN` 或 `CODEX_AGENT_BIN` 指定由隔离器只读挂载的 CLI 可执行文件。Codex 和 Cursor 都是可选适配器，不是平台前置条件。
+随包 Codex Runner 必须显式传入 `TAYAMA_RUNNER_API_KEY`。它只在临时 `CODEX_HOME` 中登录，登录后删除宿主凭据环境变量，不隐式读取 `~/.codex`；自定义 Runner 可接收 `TAYAMA_RUNNER_API_KEY` 及调用者显式提供的 `TAYAMA_RUNNER_*` 配置，必要时用 `TAYAMA_RUNNER_BIN` 或 `CODEX_AGENT_BIN` 指定由隔离器只读挂载的 CLI 可执行文件。Codex、Claude 和自定义 Runner 都是可选执行器，不是平台前置条件。
 
 可信模式的宿主 stdout 最多接收 16 MiB 原始 Runner 输出，stderr 运行日志保留末尾 1 MiB；任一需要作为可信结果的标准输出被截断都记为 `PARTIAL`。只有非可信兼容模式才回退读取最多 4 MiB 的旧结果文件。
 
-每个 Case 的 `case.yml` 保存来源、预算、人工确认的期望答案、允许状态、目标 finding 和版本化 rubric。真实 Case 必须标记 `provenance: real`，写明可追溯的 `origin` 信息，并保留完整 `base/`、`change/` 和 `origin.json`。`budget_usd` 是历史 Case 契约中的美元预算字段。对提供可信 `tayama-runner/v1` 或兼容 Cursor `stream-json` 正 Token/工具/模型遥测但没有可信美元计价的真实结果，只有本次 suite 显式配置正 `--budget-tokens` 时才跳过该 Case 级美元预算；没有 Token 预算时仍记 `PARTIAL`，显式 `--budget` 或全局美元预算也仍拒绝未知成本。干净增量把 `expect.findings` 设为 `[]`，任何额外的模型 finding 都会记为误报。`contains` 要求每个关键词都按字面出现，`contains_groups` 要求命中每个关键词组，而组内任一关键词命中即可，用于覆盖同义表达。两种匹配都只是字面子串，不使用正则表达式：
+每个 Case 的 `case.yml` 保存来源、预算、人工确认的期望答案、允许状态、目标 finding 和版本化 rubric。真实 Case 必须标记 `provenance: real`，写明可追溯的 `origin` 信息，并保留完整 `base/`、`change/` 和 `origin.json`。`budget_usd` 是历史 Case 契约中的美元预算字段。对提供可信 Runner 遥测但没有可信美元计价的真实结果，只有本次 suite 显式配置正 `--budget-tokens` 时才跳过该 Case 级美元预算；没有 Token 预算时仍记 `PARTIAL`，显式 `--budget` 或全局美元预算也仍拒绝未知成本。干净增量把 `expect.findings` 设为 `[]`，任何额外的模型 finding 都会记为误报。`contains` 要求每个关键词都按字面出现，`contains_groups` 要求命中每个关键词组，而组内任一关键词命中即可，用于覆盖同义表达。两种匹配都只是字面子串，不使用正则表达式：
 
 ```yaml
 provenance: real

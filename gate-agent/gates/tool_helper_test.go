@@ -51,9 +51,9 @@ func TestGateToolHelper(t *testing.T) {
   },
   "evidence_refs": ["evidence/diff.patch"],
   "model": {"provider": "test", "name": "gate-primary-harness", "version": "1", "parameters": {}},
-  "cost": {"amount": 0.05, "currency": "USD", "source": "cursor-cli-stream-json"}
+  "cost": {"amount": 0.05, "currency": "USD", "source": "runner-telemetry"}
 }`)
-			if writeCursorAdapterFixture(os.Getenv("TAYAMA_ADAPTER_OUTPUT"), body) != nil {
+			if writeGateRunnerFixture(os.Getenv("TAYAMA_ADAPTER_OUTPUT"), body) != nil {
 				fail()
 			}
 			os.Exit(0)
@@ -68,7 +68,7 @@ func TestGateToolHelper(t *testing.T) {
 			encoded = arguments[2]
 		}
 		body, err := base64.StdEncoding.DecodeString(encoded)
-		if err != nil || writeCursorAdapterFixture(os.Getenv("TAYAMA_ADAPTER_OUTPUT"), body) != nil {
+		if err != nil || writeGateRunnerFixture(os.Getenv("TAYAMA_ADAPTER_OUTPUT"), body) != nil {
 			fail()
 		}
 		os.Exit(0)
@@ -209,7 +209,7 @@ func TestGateToolHelper(t *testing.T) {
 	}
 }
 
-func writeCursorAdapterFixture(path string, response []byte) error {
+func writeGateRunnerFixture(path string, response []byte) error {
 	value := map[string]any{}
 	if err := json.Unmarshal(response, &value); err != nil {
 		return err
@@ -223,48 +223,48 @@ func writeCursorAdapterFixture(path string, response []byte) error {
 	}
 	modelName := text("name", "gate-test-model")
 	modelVersion := text("version", "1")
-	modelProvider := text("provider", "cursor")
+	modelProvider := text("provider", "runner")
 	modelParameters := map[string]any{}
 	if parameters, ok := model["parameters"].(map[string]any); ok {
 		for key, item := range parameters {
 			modelParameters[key] = item
 		}
 	}
-	events := []any{
-		map[string]any{
-			"type": "system", "subtype": "init",
-			"session_id": "gate-adapter-session",
+	payload := map[string]any{}
+	for key, item := range value {
+		if key != "model" && key != "cost" {
+			payload[key] = item
+		}
+	}
+	envelope := map[string]any{
+		"protocol": "tayama-runner/v1", "status": "success", "payload": payload,
+		"telemetry": map[string]any{
+			"adapter": "test-runner", "session_id": "gate-adapter-session",
+			"request_id": "gate-adapter-request", "duration_ms": 12, "turns": 1,
 			"model": map[string]any{
 				"provider": modelProvider, "name": modelName,
 				"version": modelVersion, "parameters": modelParameters,
 			},
-		},
-		map[string]any{
-			"type": "result", "subtype": "success", "is_error": false,
-			"duration_ms": 12,
-			"session_id":  "gate-adapter-session",
-			"request_id":  "gate-adapter-request",
-			"result":      string(response),
 			"usage": map[string]any{
-				"inputTokens": 8, "outputTokens": 2,
-				"cacheReadTokens": 0, "cacheWriteTokens": 0,
+				"input_tokens": 8, "output_tokens": 2, "cache_read_tokens": 0,
+				"cache_write_tokens": 0, "reasoning_tokens": 0, "total_tokens": 10,
 			},
+			"tool_calls": []any{},
+			"cost":       map[string]any{"amount": 0, "currency": "USD", "known": false},
 		},
 	}
-	var output strings.Builder
-	for _, event := range events {
-		body, err := json.Marshal(event)
-		if err != nil {
-			return err
-		}
-		output.Write(body)
-		output.WriteByte('\n')
+	if _, exists := value["cost"]; !exists {
+		delete(envelope["telemetry"].(map[string]any), "cost")
 	}
-	if path == "" {
-		_, err := os.Stdout.Write([]byte(output.String()))
+	output, err := json.Marshal(envelope)
+	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(output.String()), 0o644)
+	if path == "" {
+		_, err = os.Stdout.Write(output)
+		return err
+	}
+	return os.WriteFile(path, output, 0o644)
 }
 
 func helperArguments() []string {

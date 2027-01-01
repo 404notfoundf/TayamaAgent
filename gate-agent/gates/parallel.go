@@ -41,6 +41,14 @@ func remainingSeconds(deadline time.Time) float64 {
 	return time.Until(deadline).Seconds()
 }
 
+func gateJobDeadline(now time.Time, limit float64, overall time.Time) time.Time {
+	deadline := now.Add(time.Duration(limit * float64(time.Second)))
+	if deadline.After(overall) {
+		return overall
+	}
+	return deadline
+}
+
 func runScriptGateJobs(record *agentruntime.Run, jobs []scriptGateJob, gateSeconds float64, overall time.Time) ([]map[string]any, error) {
 	results := make([]map[string]any, len(jobs))
 	errs := make([]error, len(jobs))
@@ -53,10 +61,7 @@ func runScriptGateJobs(record *agentruntime.Run, jobs []scriptGateJob, gateSecon
 			if job.TimeoutSeconds > 0 {
 				limit = job.TimeoutSeconds
 			}
-			gateDeadline := time.Now().Add(time.Duration(limit * float64(time.Second)))
-			if gateDeadline.After(overall) {
-				gateDeadline = overall
-			}
+			gateDeadline := gateJobDeadline(time.Now(), limit, overall)
 			timeout := remainingSeconds(gateDeadline)
 			if job.SkipReason != "" || job.Command == "" || timeout <= 0 {
 				results[index], errs[index] = RunCheck(

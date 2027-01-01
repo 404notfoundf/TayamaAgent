@@ -71,7 +71,7 @@ func newGateFixtureWith(t *testing.T, configure func(*gateFixture)) *gateFixture
 func installTestHarnessSkills(t *testing.T, names ...string) {
 	t.Helper()
 	root := t.TempDir()
-	t.Setenv("CURSOR_HOME", root)
+	t.Setenv("TAYAMA_SKILL_HOME", root)
 	for _, name := range names {
 		path := filepath.Join(root, "skills", name, "SKILL.md")
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -84,7 +84,7 @@ func installTestHarnessSkills(t *testing.T, names ...string) {
 }
 
 func fixtureHarnessVersion(name string) string {
-	path := filepath.Join(os.Getenv("CURSOR_HOME"), "skills", name, "SKILL.md")
+	path := filepath.Join(os.Getenv("TAYAMA_SKILL_HOME"), "skills", name, "SKILL.md")
 	digest, err := contracts.FileSHA256(path)
 	if err != nil {
 		panic(err)
@@ -331,7 +331,7 @@ func TestAdmissionKeepsMeasuredModelCostAndAdapterEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = record.Update(func(update *agentruntime.RunUpdate) error {
-		for _, name := range []string{"response.json", "cursor-telemetry.json"} {
+		for _, name := range []string{"response.json", "runner-telemetry.json"} {
 			if err := update.WriteJSONFile("evidence/adapter/"+name, map[string]any{}); err != nil {
 				return err
 			}
@@ -343,11 +343,11 @@ func TestAdmissionKeepsMeasuredModelCostAndAdapterEvidence(t *testing.T) {
 	}
 	cost := map[string]any{
 		"amount": 0.25, "currency": "USD", "known": true,
-		"source": "cursor-cli-stream-json",
+		"source": "runner-telemetry",
 	}
 	review := cleanReview(map[string]any{
 		"model": map[string]any{
-			"provider": "cursor", "name": "gpt-test", "version": "2026-12-30",
+			"provider": "runner", "name": "gpt-test", "version": "2026-12-30",
 			"parameters": map[string]any{},
 		},
 		"cost": cost,
@@ -362,13 +362,13 @@ func TestAdmissionKeepsMeasuredModelCostAndAdapterEvidence(t *testing.T) {
 		t.Fatalf("准入结果缺少平台遥测模型：%v", final)
 	}
 	savedCost, _ := final["cost"].(map[string]any)
-	if contracts.String(savedCost, "source") != "cursor-cli-stream-json" {
+	if contracts.String(savedCost, "source") != "runner-telemetry" {
 		t.Fatalf("准入结果缺少实测成本：%v", final)
 	}
 	refs := contracts.StringSlice(final["evidence_refs"])
 	for _, ref := range []string{
 		"evidence/adapter/response.json",
-		"evidence/adapter/cursor-telemetry.json",
+		"evidence/adapter/runner-telemetry.json",
 	} {
 		if !containString(refs, ref) {
 			t.Fatalf("准入结果缺少适配器证据 %s：%v", ref, refs)

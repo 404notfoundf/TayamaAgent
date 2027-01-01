@@ -543,7 +543,7 @@ func acceptReview(
 	}
 	for _, ref := range []string{
 		"evidence/advisor/" + evaluation.RunnerTelemetryArtifact,
-		"evidence/advisor/cursor-telemetry.json",
+		"evidence/advisor/runner-telemetry.json",
 	} {
 		if record.HasEvidence(ref) && !containString(evidenceRefs, ref) {
 			evidenceRefs = append(evidenceRefs, ref)
