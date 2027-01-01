@@ -41,7 +41,7 @@ on:
         type: choice
         options:
           - codex
-          - cursor
+          - claude
 
 permissions:
   contents: read
@@ -111,8 +111,8 @@ jobs:
             echo "::error::budget_tokens must be a positive integer"
             exit 1
           }
-          [[ "$AGENT_RUNNER" == "codex" || "$AGENT_RUNNER" == "cursor" ]] || {
-            echo "::error::agent_runner must be codex or cursor"
+          [[ "$AGENT_RUNNER" == "codex" || "$AGENT_RUNNER" == "claude" ]] || {
+            echo "::error::agent_runner must be codex or claude"
             exit 1
           }
           [[ "$TAYAMA_AGENT_MODEL" =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$ ]] || {
@@ -265,19 +265,12 @@ jobs:
       - name: Require model credential
         shell: bash
         env:
-          TAYAMA_RUNNER_API_KEY: ${{ secrets.TAYAMA_RUNNER_API_KEY || secrets.CURSOR_API_KEY }}
+          TAYAMA_RUNNER_API_KEY: ${{ secrets.TAYAMA_RUNNER_API_KEY }}
         run: |
           if [ -z "${TAYAMA_RUNNER_API_KEY:-}" ]; then
             echo "::error::Set TAYAMA_RUNNER_API_KEY in the tayama-agent-release Environment"
             exit 1
           fi
-
-      - name: Install pinned Cursor CLI
-        if: ${{ inputs.agent_runner == 'cursor' }}
-        shell: bash
-        run: |
-          bash scripts/install-cursor-cli.sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Install pinned Codex CLI
         if: ${{ inputs.agent_runner == 'codex' }}
@@ -296,6 +289,22 @@ jobs:
             exit 1
           }
 
+      - name: Install pinned Claude Code CLI
+        if: ${{ inputs.agent_runner == 'claude' }}
+        shell: bash
+        env:
+          TAYAMA_CLAUDE_CLI_VERSION: ${{ vars.TAYAMA_CLAUDE_CLI_VERSION }}
+        run: |
+          set -euo pipefail
+          [[ "$TAYAMA_CLAUDE_CLI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9._-]+)?$ ]] || {
+            echo "::error::Set TAYAMA_CLAUDE_CLI_VERSION to an exact Claude Code CLI version"
+            exit 1
+          }
+          npm install --global "@anthropic-ai/claude-code@$TAYAMA_CLAUDE_CLI_VERSION"
+          claude --version | grep -Fq "$TAYAMA_CLAUDE_CLI_VERSION" || {
+            echo "::error::Installed Claude Code CLI version does not match TAYAMA_CLAUDE_CLI_VERSION"
+            exit 1
+          }
       - name: Require fixed Harness Skill source
         shell: bash
         env:
@@ -368,10 +377,7 @@ jobs:
       - name: Run real regression case set
         shell: bash
         env:
-          TAYAMA_RUNNER_API_KEY: ${{ secrets.TAYAMA_RUNNER_API_KEY || secrets.CURSOR_API_KEY }}
-          CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
           TAYAMA_SKILL_HOME: ${{ runner.temp }}/tayama-agent-home
-          CURSOR_HOME: ${{ runner.temp }}/tayama-agent-home
           VERSION: ${{ inputs.version }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           BASELINE_TAG: ${{ inputs.baseline_tag }}
@@ -446,12 +452,8 @@ jobs:
                 fi
               fi
               ;;
-            cursor)
-              runner="$GITHUB_WORKSPACE/scripts/runner-cursor.sh"
-              if [ "$VARIANT" = "baseline" ] &&
-                 ! grep -Fq -- "--output-format stream-json" "$baseline_root/scripts/runner-cursor.sh"; then
-                runner="$GITHUB_WORKSPACE/scripts/runner-cursor-legacy.sh"
-              fi
+            claude)
+              runner="$GITHUB_WORKSPACE/scripts/runner-claude.sh"
               ;;
             *)
               echo "::error::unsupported agent_runner $AGENT_RUNNER"

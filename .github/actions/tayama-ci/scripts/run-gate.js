@@ -236,11 +236,11 @@ function resolveRunner(repoRoot, binDir, runnerInput, rawArgs) {
     const args = parseRunnerArgs(rawArgs);
     const requested = (runnerInput || "").trim();
     if (!requested) {
-        throw new Error("agent-runner 必须显式配置为 codex、cursor 或可信可执行文件");
+        throw new Error("agent-runner 必须显式配置为 codex、claude 或可信可执行文件");
     }
-    if (requested === "codex" || requested === "cursor") {
+    if (["codex", "claude"].includes(requested)) {
         const extension = process.platform === "win32" ? ".ps1" : ".sh";
-        const label = requested === "codex" ? "Codex 执行器" : "Cursor 执行器";
+        const label = requested === "codex" ? "Codex 执行器" : "Claude 执行器";
         const script = regularFile(
             path.join(binDir, `runner-${requested}${extension}`),
             label,
@@ -336,11 +336,7 @@ function resolveQualityTelemetryPath(outputDir, result) {
             "runner-telemetry.json",
         );
     }
-    return resolveQualityOutputFile(
-        outputDir,
-        result && result.cursor_telemetry_path,
-        "cursor-telemetry.json",
-    );
+    throw new Error("quality Runner 遥测路径缺失");
 }
 
 function trustedSkillHome(repoRoot, explicitHome) {
@@ -379,23 +375,10 @@ function trustedSkillHome(repoRoot, explicitHome) {
     return home;
 }
 
-// Keep the old export for callers that verified the former Cursor-only home input.
-function trustedCursorHome(repoRoot, explicitHome) {
-    return trustedSkillHome(repoRoot, explicitHome);
-}
-
-function configureRunnerEnvironment(runner, skillHome) {
+function configureRunnerEnvironment(skillHome) {
     if (skillHome) {
         process.env.TAYAMA_SKILL_HOME = skillHome;
     }
-    if (runner === "cursor") {
-        if (skillHome) {
-            process.env.CURSOR_HOME = skillHome;
-        }
-        return;
-    }
-    delete process.env.CURSOR_HOME;
-    delete process.env.CURSOR_API_KEY;
 }
 
 function writeOutputFile(name, value) {
@@ -496,11 +479,7 @@ function main() {
             process.env.TAYAMA_AGENT_RUNNER_ARGS,
         );
         configureRunnerEnvironment(
-            (process.env.TAYAMA_AGENT_RUNNER || "").trim(),
-            trustedSkillHome(
-                repoRoot,
-                process.env.TAYAMA_SKILL_HOME || process.env.TAYAMA_CURSOR_HOME || "",
-            ),
+            trustedSkillHome(repoRoot, process.env.TAYAMA_SKILL_HOME || ""),
         );
         process.env.TAYAMA_AGENT_MODEL = trustedAgentModel(process.env.TAYAMA_AGENT_MODEL);
         const skillFile = regularFile(
@@ -539,7 +518,6 @@ function main() {
         ));
         const skillHome = trustedSkillHome(repoRoot, (
             process.env.TAYAMA_SKILL_HOME ||
-            process.env.TAYAMA_CURSOR_HOME ||
             ""
         ).trim());
         if (!skillHome) {
@@ -550,10 +528,7 @@ function main() {
             process.env.TAYAMA_AGENT_RUNNER,
             process.env.TAYAMA_AGENT_RUNNER_ARGS,
         );
-        configureRunnerEnvironment(
-            (process.env.TAYAMA_AGENT_RUNNER || "").trim(),
-            skillHome,
-        );
+        configureRunnerEnvironment(skillHome);
         process.env.TAYAMA_AGENT_MODEL = trustedAgentModel(process.env.TAYAMA_AGENT_MODEL);
         const skillFile = regularFile(
             path.join(skillHome, "skills", "harness-quality", "SKILL.md"),
@@ -587,7 +562,7 @@ function main() {
         verifyAdmissionActionsRunBinding(current, admissionActionsRunID);
         const skillHome = trustedSkillHome(
             repoRoot,
-            (process.env.TAYAMA_SKILL_HOME || process.env.TAYAMA_CURSOR_HOME || "").trim(),
+            (process.env.TAYAMA_SKILL_HOME || "").trim(),
         );
         if (skillHome) {
             process.env.TAYAMA_SKILL_HOME = skillHome;
@@ -747,7 +722,6 @@ module.exports = {
     trustedAgentModel,
     trustedAdvisorModel,
     trustedAdmissionActionsRunID,
-    trustedCursorHome,
     trustedSkillHome,
     configureRunnerEnvironment,
     resolveRunner,

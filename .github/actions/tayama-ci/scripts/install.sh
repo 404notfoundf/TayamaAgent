@@ -78,7 +78,7 @@ for binary in tayama-diagnose tayama-gate tayama-workflow; do
     [[ -f "$path" && ! -L "$path" ]] || fail "发布归档缺少普通文件 $binary"
     chmod 755 "$path"
 done
-for name in runner-cursor.sh runner-codex.sh; do
+for name in runner-codex.sh runner-claude.sh; do
     runner="$extract/$name"
     [[ -f "$runner" && ! -L "$runner" ]] || fail "发布归档缺少普通文件 $name"
     chmod 755 "$runner"

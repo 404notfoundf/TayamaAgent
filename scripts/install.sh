@@ -11,8 +11,8 @@ mkdir -p "$INSTALL_DIR" "$RUNTIME_DIR" "$SKILLS_DIR"
 install -m 0755 "$ROOT/tayama-diagnose" "$RUNTIME_DIR/tayama-diagnose"
 install -m 0755 "$ROOT/tayama-gate" "$RUNTIME_DIR/tayama-gate"
 install -m 0755 "$ROOT/tayama-workflow" "$RUNTIME_DIR/tayama-workflow"
-install -m 0755 "$ROOT/runner-cursor.sh" "$INSTALL_DIR/tayama-cursor-runner"
 install -m 0755 "$ROOT/runner-codex.sh" "$INSTALL_DIR/tayama-codex-runner"
+install -m 0755 "$ROOT/runner-claude.sh" "$INSTALL_DIR/tayama-claude-runner"
 
 write_launcher() {
     agent=$1

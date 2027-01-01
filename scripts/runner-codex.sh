@@ -23,14 +23,22 @@ if [ -z "$model" ]; then
     printf 'Codex Runner 需要固定模型：请设置 TAYAMA_AGENT_MODEL 或 TAYAMA_ADVISOR_MODEL\n' >&2
     exit 2
 fi
-if [ -z "${TAYAMA_RUNNER_API_KEY:-}" ]; then
-    printf 'Codex Runner 需要受控凭据：请设置 TAYAMA_RUNNER_API_KEY\n' >&2
+if [ -z "${TAYAMA_RUNNER_API_KEY:-}" ] && [ -z "${TAYAMA_RUNNER_AUTH_FILE:-}" ]; then
+    printf 'Codex Runner 需要 TAYAMA_RUNNER_API_KEY 或 TAYAMA_RUNNER_AUTH_FILE\n' >&2
     exit 2
 fi
 
 codex_home=$(mktemp -d "${TMPDIR:-/tmp}/tayama-codex.XXXXXX")
 chmod 700 "$codex_home"
-if ! printf '%s' "$TAYAMA_RUNNER_API_KEY" |
+if [ -n "${TAYAMA_RUNNER_AUTH_FILE:-}" ]; then
+    if [ ! -f "$TAYAMA_RUNNER_AUTH_FILE" ] || [ -L "$TAYAMA_RUNNER_AUTH_FILE" ]; then
+        printf 'Codex Runner AUTH_FILE 必须是普通文件\n' >&2
+        exit 2
+    fi
+    cp -- "$TAYAMA_RUNNER_AUTH_FILE" "$codex_home/auth.json"
+    chmod 600 "$codex_home/auth.json"
+    unset TAYAMA_RUNNER_AUTH_FILE
+elif ! printf '%s' "$TAYAMA_RUNNER_API_KEY" |
     CODEX_HOME="$codex_home" "$agent_bin" login --with-api-key >/dev/null; then
     printf 'Codex Runner 无法用受控 API Key 建立临时登录态\n' >&2
     exit 2

@@ -17,10 +17,10 @@ New-Item -ItemType Directory -Force -Path $InstallDir, $RuntimeDir, $SkillsDir |
 Copy-Item -Force -LiteralPath (Join-Path $PSScriptRoot "tayama-diagnose.exe") -Destination $RuntimeDir
 Copy-Item -Force -LiteralPath (Join-Path $PSScriptRoot "tayama-gate.exe") -Destination $RuntimeDir
 Copy-Item -Force -LiteralPath (Join-Path $PSScriptRoot "tayama-workflow.exe") -Destination $RuntimeDir
-Copy-Item -Force -LiteralPath (Join-Path $PSScriptRoot "runner-cursor.ps1") `
-    -Destination (Join-Path $InstallDir "tayama-cursor-runner.ps1")
 Copy-Item -Force -LiteralPath (Join-Path $PSScriptRoot "runner-codex.ps1") `
     -Destination (Join-Path $InstallDir "tayama-codex-runner.ps1")
+Copy-Item -Force -LiteralPath (Join-Path $PSScriptRoot "runner-claude.ps1") `
+    -Destination (Join-Path $InstallDir "tayama-claude-runner.ps1")
 
 $launcherTemplate = @'
 @echo off

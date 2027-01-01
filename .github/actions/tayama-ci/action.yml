@@ -83,7 +83,7 @@ inputs:
     required: false
     default: ""
   agent-runner:
-    description: Runner for final Agent review or quality reporting. Use codex or cursor for a bundled adapter, or provide a trusted executable. Must be explicit for review and quality.
+    description: Runner for final Agent review or quality reporting. Use codex or claude for a bundled adapter, or provide a trusted executable. Must be explicit for review and quality.
     required: false
     default: ""
   agent-runner-args:
@@ -98,12 +98,8 @@ inputs:
     description: Explicit Runner credential passed only as TAYAMA_RUNNER_API_KEY. The selected Runner maps it to its provider variable.
     required: false
     default: ""
-  cursor-home:
-    description: Deprecated compatibility alias for skill-home.
-    required: false
-    default: ""
-  cursor-api-key:
-    description: Deprecated compatibility credential passed as CURSOR_API_KEY only when agent-runner is cursor.
+  runner-auth-file:
+    description: Optional local auth file for Codex ChatGPT login or Claude Code login, copied into a private temporary Runner profile.
     required: false
     default: ""
   agent-timeout-seconds:
@@ -301,10 +297,9 @@ runs:
         TAYAMA_AGENT_RUNNER: ${{ inputs.agent-runner }}
         TAYAMA_AGENT_RUNNER_ARGS: ${{ inputs.agent-runner-args }}
         TAYAMA_AGENT_MODEL: ${{ vars.TAYAMA_AGENT_MODEL }}
-        TAYAMA_SKILL_HOME: ${{ inputs.skill-home || inputs.cursor-home }}
-        TAYAMA_CURSOR_HOME: ${{ inputs.cursor-home }}
+        TAYAMA_SKILL_HOME: ${{ inputs.skill-home }}
         TAYAMA_RUNNER_API_KEY: ${{ inputs.runner-api-key }}
-        CURSOR_API_KEY: ${{ inputs.agent-runner == 'cursor' && inputs.cursor-api-key || '' }}
+        TAYAMA_RUNNER_AUTH_FILE: ${{ inputs.runner-auth-file }}
         TAYAMA_AGENT_TIMEOUT_SECONDS: ${{ inputs.agent-timeout-seconds }}
         TAYAMA_SIGNOFF_BY: ${{ inputs.signoff-by }}
         TAYAMA_RELEASE_DRAFT_PATH: ${{ inputs.release-draft-path }}
@@ -330,10 +325,9 @@ runs:
         TAYAMA_AGENT_RUNNER: ${{ inputs.agent-runner }}
         TAYAMA_AGENT_RUNNER_ARGS: ${{ inputs.agent-runner-args }}
         TAYAMA_AGENT_MODEL: ${{ vars.TAYAMA_AGENT_MODEL }}
-        TAYAMA_SKILL_HOME: ${{ inputs.skill-home || inputs.cursor-home }}
-        TAYAMA_CURSOR_HOME: ${{ inputs.cursor-home }}
+        TAYAMA_SKILL_HOME: ${{ inputs.skill-home }}
         TAYAMA_RUNNER_API_KEY: ${{ inputs.runner-api-key }}
-        CURSOR_API_KEY: ${{ inputs.agent-runner == 'cursor' && inputs.cursor-api-key || '' }}
+        TAYAMA_RUNNER_AUTH_FILE: ${{ inputs.runner-auth-file }}
         TAYAMA_AGENT_TIMEOUT_SECONDS: ${{ inputs.agent-timeout-seconds }}
         TAYAMA_SIGNOFF_BY: ${{ inputs.signoff-by }}
         TAYAMA_RELEASE_DRAFT_PATH: ${{ inputs.release-draft-path }}

@@ -14,17 +14,26 @@ $model = if ($env:TAYAMA_ADAPTER_AGENT -like "*-advisor" -and $env:TAYAMA_ADVISO
 if (-not $model) {
     throw "Codex Runner 需要固定模型：请设置 TAYAMA_AGENT_MODEL 或 TAYAMA_ADVISOR_MODEL"
 }
-if (-not $env:TAYAMA_RUNNER_API_KEY) {
-    throw "Codex Runner 需要受控凭据：请设置 TAYAMA_RUNNER_API_KEY"
+if (-not $env:TAYAMA_RUNNER_API_KEY -and -not $env:TAYAMA_RUNNER_AUTH_FILE) {
+    throw "Codex Runner 需要 TAYAMA_RUNNER_API_KEY 或 TAYAMA_RUNNER_AUTH_FILE"
 }
 
 $codexHome = Join-Path ([IO.Path]::GetTempPath()) ("tayama-codex-" + [Guid]::NewGuid().ToString("N"))
 [IO.Directory]::CreateDirectory($codexHome) | Out-Null
 try {
     $env:CODEX_HOME = $codexHome
-    $env:TAYAMA_RUNNER_API_KEY | & $agent login --with-api-key | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw "Codex Runner 无法用受控 API Key 建立临时登录态"
+    if ($env:TAYAMA_RUNNER_AUTH_FILE) {
+        $authInfo = Get-Item -LiteralPath $env:TAYAMA_RUNNER_AUTH_FILE -Force
+        if (-not $authInfo -or $authInfo.PSIsContainer -or ($authInfo.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Codex Runner AUTH_FILE 必须是普通文件"
+        }
+        Copy-Item -LiteralPath $authInfo.FullName -Destination (Join-Path $codexHome "auth.json")
+        Remove-Item Env:TAYAMA_RUNNER_AUTH_FILE -ErrorAction Stop
+    } else {
+        $env:TAYAMA_RUNNER_API_KEY | & $agent login --with-api-key | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "Codex Runner 无法用受控 API Key 建立临时登录态"
+        }
     }
     Remove-Item Env:TAYAMA_RUNNER_API_KEY -ErrorAction Stop
 

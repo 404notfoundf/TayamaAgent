@@ -87,7 +87,7 @@ foreach ($binary in @("tayama-diagnose.exe", "tayama-gate.exe", "tayama-workflow
         Fail "发布归档中的 $binary 不能是符号链接或重解析点"
     }
 }
-foreach ($runnerName in @("runner-cursor.ps1", "runner-codex.ps1")) {
+foreach ($runnerName in @("runner-codex.ps1", "runner-claude.ps1")) {
     $runner = Join-Path $extract $runnerName
     if (-not (Test-Path -LiteralPath $runner -PathType Leaf)) {
         Fail "发布归档缺少普通文件 $runnerName"

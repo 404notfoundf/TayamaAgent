@@ -3,8 +3,8 @@ set -euo pipefail
 
 # Compatibility path for pre-tayama-runner/v1 protocol releases only.
 # New candidate binaries must use runner-codex.sh and trusted telemetry.
-agent_bin=${CODEX_AGENT_BIN:-${CURSOR_AGENT_BIN:-codex}}
-api_key=${TAYAMA_RUNNER_API_KEY:-${CURSOR_API_KEY:-}}
+agent_bin=${CODEX_AGENT_BIN:-codex}
+api_key=${TAYAMA_RUNNER_API_KEY:-}
 model=${TAYAMA_AGENT_MODEL:-}
 if [[ "${TAYAMA_ADAPTER_AGENT:-}" == *-advisor ]] && [[ -n "${2:-}" ]]; then
     model=$2
@@ -37,7 +37,7 @@ if ! printf '%s' "$api_key" |
 fi
 export CODEX_HOME="$codex_home"
 export NO_COLOR=1
-unset TAYAMA_RUNNER_API_KEY CURSOR_API_KEY
+unset TAYAMA_RUNNER_API_KEY
 
 version=$("$agent_bin" --version | head -n 1 | tr -d '\r')
 if [[ -z "${version//[[:space:]]/}" ]]; then

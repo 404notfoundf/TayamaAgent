@@ -21,7 +21,6 @@ const {
     trustedAgentModel,
     trustedAdvisorModel,
     trustedAdmissionActionsRunID,
-    trustedCursorHome,
     trustedSkillHome,
     verifyAdmissionActionsRunBinding,
     verifyReleaseActionsRunBinding,
@@ -95,12 +94,12 @@ test("resolves bundled runners explicitly and validates custom executable paths"
     fs.mkdirSync(bin);
     const extension = process.platform === "win32" ? ".ps1" : ".sh";
     const codex = path.join(bin, `runner-codex${extension}`);
-    const cursor = path.join(bin, `runner-cursor${extension}`);
+    const claude = path.join(bin, `runner-claude${extension}`);
     const trustedRoot = fs.mkdtempSync(path.join(os.tmpdir(), "tayama-trusted-runner-"));
     const custom = path.join(trustedRoot, "custom-runner");
     const inside = path.join(repo, "custom-runner");
     const shared = path.join(root, "shared-runner");
-    for (const file of [codex, cursor, custom, inside, shared]) {
+    for (const file of [codex, claude, custom, inside, shared]) {
         fs.writeFileSync(file, "runner");
     }
     if (process.platform !== "win32") {
@@ -110,7 +109,7 @@ test("resolves bundled runners explicitly and validates custom executable paths"
     }
 
     assert.equal(resolveRunner(repo, bin, "codex", "").runner, codex);
-    assert.equal(resolveRunner(repo, bin, "cursor", "").runner, cursor);
+    assert.equal(resolveRunner(repo, bin, "claude", "").runner, claude);
     assert.equal(resolveRunner(repo, bin, custom, "").runner, custom);
     assert.throws(
         () => resolveRunner(repo, bin, "./custom-runner", ""),
@@ -181,8 +180,8 @@ test("resolves bundled runners explicitly and validates custom executable paths"
     }
 });
 
-test("keeps Cursor-specific Runner environment off other runners", () => {
-    const names = ["TAYAMA_SKILL_HOME", "CURSOR_HOME", "CURSOR_API_KEY"];
+test("sets the trusted Skill Home for the selected Runner", () => {
+    const names = ["TAYAMA_SKILL_HOME"];
     const before = new Map(names.map((name) => [name, process.env[name]]));
     const restore = () => {
         for (const [name, value] of before) {
@@ -194,17 +193,10 @@ test("keeps Cursor-specific Runner environment off other runners", () => {
         }
     };
     try {
-        process.env.CURSOR_HOME = "/old";
-        process.env.CURSOR_API_KEY = "old-secret";
-        configureRunnerEnvironment("cursor", "/trusted/skills");
+        configureRunnerEnvironment("/trusted/skills");
         assert.equal(process.env.TAYAMA_SKILL_HOME, "/trusted/skills");
-        assert.equal(process.env.CURSOR_HOME, "/trusted/skills");
-        assert.equal(process.env.CURSOR_API_KEY, "old-secret");
-
-        configureRunnerEnvironment("codex", "/trusted/codex-skills");
+        configureRunnerEnvironment("/trusted/codex-skills");
         assert.equal(process.env.TAYAMA_SKILL_HOME, "/trusted/codex-skills");
-        assert.equal(process.env.CURSOR_HOME, undefined);
-        assert.equal(process.env.CURSOR_API_KEY, undefined);
     } finally {
         restore();
     }
@@ -317,40 +309,33 @@ test("confines isolated quality outputs to their exact file names", () => {
     );
 });
 
-test("accepts the generic and legacy telemetry evidence names", () => {
+test("accepts only the generic Runner telemetry evidence name", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "tayama-quality-telemetry-"));
     const runnerTelemetry = path.join(root, "runner-telemetry.json");
-    const cursorTelemetry = path.join(root, "cursor-telemetry.json");
     fs.writeFileSync(runnerTelemetry, "{}");
-    fs.writeFileSync(cursorTelemetry, "{}");
 
     assert.equal(
         resolveQualityTelemetryPath(root, { runner_telemetry_path: runnerTelemetry }),
         runnerTelemetry,
     );
-    assert.equal(
-        resolveQualityTelemetryPath(root, { cursor_telemetry_path: cursorTelemetry }),
-        cursorTelemetry,
-    );
-    assert.throws(() => resolveQualityTelemetryPath(root, {}), /cursor-telemetry\.json/);
+    assert.throws(() => resolveQualityTelemetryPath(root, {}), /遥测路径缺失/);
     assert.throws(
         () => resolveQualityTelemetryPath(root, {
-            runner_telemetry_path: cursorTelemetry,
+            runner_telemetry_path: path.join(root, "unexpected.json"),
         }),
         /输出路径/,
     );
 });
 
 test("accepts only an independent trusted Skill home outside the repository", () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "tayama-cursor-home-"));
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "tayama-skill-home-"));
     const repo = path.join(root, "repo");
     const child = path.join(repo, "home");
-    const home = path.join(root, "cursor-home");
+    const home = path.join(root, "skill-home");
     fs.mkdirSync(repo, { recursive: true });
     fs.mkdirSync(child);
     fs.mkdirSync(home);
 
-    assert.equal(trustedCursorHome(repo, home), fs.realpathSync.native(home));
     assert.equal(trustedSkillHome(repo, home), fs.realpathSync.native(home));
     assert.throws(() => trustedSkillHome(repo, child), /位于待审查仓库之外/);
     assert.throws(() => trustedSkillHome(repo, root), /父目录或系统共享目录/);
