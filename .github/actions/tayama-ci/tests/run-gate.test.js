@@ -110,7 +110,10 @@ test("resolves bundled runners explicitly and validates custom executable paths"
 
     assert.equal(resolveRunner(repo, bin, "codex", "").runner, codex);
     assert.equal(resolveRunner(repo, bin, "claude", "").runner, claude);
-    assert.equal(resolveRunner(repo, bin, custom, "").runner, custom);
+    assert.equal(
+        fs.realpathSync.native(resolveRunner(repo, bin, custom, "").runner),
+        fs.realpathSync.native(custom),
+    );
     assert.throws(
         () => resolveRunner(repo, bin, "./custom-runner", ""),
         /待审查仓库外的绝对路径/,
